@@ -1,0 +1,95 @@
+name: Ember local-only unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ember-local]
+    paths:
+      - .github/workflows/ember-ipa.yml
+      - android/CyanBridge/shared/**
+      - ios/**
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ember-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-device-ipa:
+    name: Build unsigned device IPA for SideStore
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: android/CyanBridge/**/*.gradle*
+
+      - name: Link the device (arm64) KMP framework
+        working-directory: android/CyanBridge
+        run: ./gradlew --no-daemon -PenableAppleTargets=true :shared:linkDebugFrameworkIosArm64
+
+      - name: Restore llama.xcframework
+        id: llama-cache
+        uses: actions/cache@v4
+        with:
+          path: ios/LocalModels/Frameworks
+          key: llama-xcframework-${{ hashFiles('ios/scripts/build_llama_xcframework.sh') }}
+
+      - name: Build llama.xcframework for on-device models
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        run: ios/scripts/build_llama_xcframework.sh
+
+      - name: Build unsigned device app
+        run: >-
+          xcodebuild
+          -project ios/QCSDKDemo.xcodeproj
+          -scheme CyanBridgeKMPHost
+          -configuration Debug
+          -sdk iphoneos
+          -destination 'generic/platform=iOS'
+          -derivedDataPath "$RUNNER_TEMP/CyanBridgeDerivedData"
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          CODE_SIGN_IDENTITY=""
+          ENABLE_USER_SCRIPT_SANDBOXING=NO
+          build
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find "$RUNNER_TEMP/CyanBridgeDerivedData/Build/Products" -maxdepth 2 -name "CyanBridgeKMPHost.app" | head -1)
+          echo "App: $APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry CyanBridge-Ember-unsigned.ipa Payload
+          ls -lh CyanBridge-Ember-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CyanBridge-Ember-unsigned-ipa
+          path: CyanBridge-Ember-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish IPA as release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ember-ipa-${{ github.run_number }}"
+          gh release create "$TAG" CyanBridge-Ember-unsigned.ipa \
+            --title "CyanBridge Ember local-only unsigned IPA (run ${{ github.run_number }})" \
+            --notes "Unsigned device IPA for SideStore. Local models + custom OpenAI-compatible endpoint only; Gemini Live and CyanBridge cloud inference disabled. Live button runs the Ember watch loop against the configured remote endpoint."
