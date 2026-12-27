@@ -30,11 +30,23 @@ workflows:
           ./gradlew --no-daemon -PenableAppleTargets=true :shared:linkDebugFrameworkIosArm64
       - name: Build llama.xcframework if not cached
         script: |
-          if [ ! -d ios/LocalModels/Frameworks ] || [ -z "$(ls -A ios/LocalModels/Frameworks 2>/dev/null)" ]; then
+          if [ ! -d ios/LocalModels/Frameworks/llama.xcframework ]; then
             ios/scripts/build_llama_xcframework.sh
           else
             echo "Using cached llama.xcframework"
           fi
+      - name: Fetch Google CLiteRTLM.xcframework (prebuilt)
+        script: |
+          # Package.swift binary target; normally built from source via Bazel (~1h).
+          # The Swift wrapper dlsyms the patched-only symbol, so Google's prebuilt links fine.
+          if [ ! -d ios/LocalModels/Frameworks/CLiteRTLM.xcframework ]; then
+            mkdir -p ios/LocalModels/Frameworks
+            curl -fsSL -o /tmp/CLiteRTLM.xcframework.zip \
+              "https://github.com/google-ai-edge/LiteRT-LM/releases/download/v0.20.0/CLiteRTLM.xcframework.zip"
+            echo "ae6b2b2ea3e46964152110ad5bd64b754f39273add2eb4cc417bbbbd72c5e6e7  /tmp/CLiteRTLM.xcframework.zip" | shasum -a 256 -c -
+            ditto -x -k /tmp/CLiteRTLM.xcframework.zip ios/LocalModels/Frameworks
+          fi
+          ls ios/LocalModels/Frameworks/CLiteRTLM.xcframework
       - name: Build unsigned device app
         script: |
           xcodebuild \
