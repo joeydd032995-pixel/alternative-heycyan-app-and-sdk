@@ -155,3 +155,5 @@ object AssistantPrefs {
         RemoteOpenAi, RemoteOpenAiSecrets, EmberWatch, QuestionRouting, VoiceShortcuts, Weather,
     )
 }
+
+// Ember: retrigger IPA build after macOS runner capacity cancellation (run 1).
