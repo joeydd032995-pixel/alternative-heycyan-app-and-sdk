@@ -50,9 +50,9 @@ object AiProviderRouting {
     /** [provider] is the chosen provider, or the media route when there are attachments. */
     fun chatBackend(provider: AgentProviderType, taskerBackend: () -> AiProviderType): AiProviderType =
         when (provider) {
-            AgentProviderType.PRO_SUBSCRIPTION -> AiProviderType.CLI_RELAY
+            AgentProviderType.PRO_SUBSCRIPTION -> AiProviderType.LOCAL_MODELS
             AgentProviderType.LOCAL_AGENT -> AiProviderType.LOCAL_MODELS
-            AgentProviderType.TASKER -> taskerBackend()
+            AgentProviderType.TASKER -> AiProviderType.LOCAL_MODELS
         }
 }
 
@@ -68,12 +68,12 @@ object MediaInferenceRouting {
         return when (preferred) {
             // LOCAL is an offline choice. Missing media support is reported locally; it must not implicitly enable
             // the Tasker relay or Gemini Live. Only glasses questions without a usable model use free cloud.
-            AgentProviderType.LOCAL_AGENT -> if (freeCloud) AgentProviderType.PRO_SUBSCRIPTION else AgentProviderType.LOCAL_AGENT
+            AgentProviderType.LOCAL_AGENT -> AgentProviderType.LOCAL_AGENT
             // Pro answers need an active plan. A saved Pro choice without one (a lapsed plan, or
             // a choice from before 2.6.0, when Pro also meant free Gemini Live) answers locally;
             // Live starts only when asked for (the SMART route or the dashboard button).
             AgentProviderType.PRO_SUBSCRIPTION ->
-                if (proAvailable || freeCloud) AgentProviderType.PRO_SUBSCRIPTION else AgentProviderType.LOCAL_AGENT
+                AgentProviderType.LOCAL_AGENT
             AgentProviderType.TASKER -> when {
                 taskerUsesLocalModels && localMediaAvailable -> {
                     AgentProviderType.LOCAL_AGENT
@@ -107,8 +107,8 @@ object GlassesAssistantRoutingPolicy {
             return GlassesAssistantRoute.PHONE_ASSISTANT
         }
         return when (customProvider) {
-            AgentProviderType.LOCAL_AGENT -> if (freeCloud) GlassesAssistantRoute.PRO else GlassesAssistantRoute.LOCAL
-            AgentProviderType.PRO_SUBSCRIPTION -> if (proActive || freeCloud) GlassesAssistantRoute.PRO else GlassesAssistantRoute.LOCAL
+            AgentProviderType.LOCAL_AGENT -> GlassesAssistantRoute.LOCAL
+            AgentProviderType.PRO_SUBSCRIPTION -> GlassesAssistantRoute.LOCAL
             AgentProviderType.TASKER -> GlassesAssistantRoute.TASKER_EXTERNAL_UI
         }
     }

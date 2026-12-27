@@ -349,33 +349,71 @@ internal class IosAppController {
         IosModelResidency.spokenPlugins = pluginVoice
     }
 
-    /** Gemini Live with the selected glasses' AI photo as its camera (HeyCyan: QCSDK AI-photo mode). */
+    private var emberWatchJob: Job? = null
+
+    /**
+     * Local-only build: the Live button runs the Ember watch loop instead of Gemini Live.
+     * Every interval it takes a glasses photo, sends it to the configured RemoteOpenAi
+     * endpoint (Joey's Ember endpoint; editable in Local models > Remote model server),
+     * and speaks the reply. Pressing Live again stops it. No CyanBridge cloud is contacted.
+     */
     fun startGeminiLive(
         openingPrompt: String? = null,
         photo: com.fersaiyan.cyanbridge.shared.assistant.LivePhoto? = null,
         useWakePhoto: Boolean = false,
     ): Boolean {
-        // Android GeminiLiveQuestions: Live stays off while the walking aid runs (both want the camera and the voice).
+        if (emberWatchJob?.isActive == true) {
+            emberWatchJob?.cancel()
+            emberWatchJob = null
+            PlatformLogger.i(ASSISTANT_TAG, "Ember watch stopped")
+            scope.launch { IosChatPlatform.speak("Watch mode off.") }
+            return true
+        }
         if (pluginsRuntime.isWalkingAidActive) {
-            PlatformLogger.i(ASSISTANT_TAG, "Gemini Live not started: the walking aid is running")
+            PlatformLogger.i(ASSISTANT_TAG, "Ember watch not started: the walking aid is running")
             return false
         }
-        val wakeShot = if (useWakePhoto && photo == null) IosQuestionPhotoPrefetch.takeEarly() else null
-        if (wakeShot != null) PlatformLogger.i(ASSISTANT_TAG, "Gemini Live opens with the wake word's photo")
-        // A running live preview has the camera only for now: Live may still need photos after it.
-        val camera = selectedDevice.takeIf { it.canTakeAiPhoto || IosGlassesLiveVideo.state.value.holdsGlasses }
-        return com.fersaiyan.cyanbridge.shared.live.IosGeminiLive.start(
-            scope,
-            imageProvider = camera?.let { device -> suspend { device.requestAiPhoto() } },
-            openingPrompt = openingPrompt,
-            // Android 2.6.0: a photo question routed to Live opens it with that photo when it arrives in time.
-            openingPhoto = photo,
-            deviceClass = selectedDeviceClass.takeIf { it != DeviceClass.UNKNOWN },
-            openingShot = wakeShot,
-            stillProvider = camera?.let { device -> suspend { device.captureLiveStill() } },
-            onStillsEnded = selectedDevice.let { device -> { device.endLiveStills() } },
-            liveVideo = selectedDevice.liveVideo,
-        )
+        if (!IosRemoteModelSettings.isActive) {
+            PlatformLogger.i(ASSISTANT_TAG, "Ember watch not started: remote endpoint not configured")
+            scope.launch {
+                IosChatPlatform.speak("Set up the remote model server first, then start watch mode.")
+            }
+            return false
+        }
+        val device = selectedDevice
+        val intervalMs = com.fersaiyan.cyanbridge.shared.prefs.AssistantPrefs.EmberWatch.intervalSeconds.get()
+            .coerceIn(5, 300) * 1000L
+        val prompt = openingPrompt?.takeIf { it.isNotBlank() }
+            ?: com.fersaiyan.cyanbridge.shared.prefs.AssistantPrefs.EmberWatch.prompt.get()
+        PlatformLogger.i(ASSISTANT_TAG, "Ember watch starting intervalMs=$intervalMs")
+        emberWatchJob = scope.launch {
+            IosChatPlatform.speak("Watch mode on.")
+            while (true) {
+                try {
+                    val jpeg = device.captureLiveStill()
+                    if (jpeg == null) {
+                        PlatformLogger.i(ASSISTANT_TAG, "Ember watch: no photo this interval")
+                    } else {
+                        val answer = IosRemoteOpenAiClient.chat(
+                            messages = listOf(
+                                com.fersaiyan.cyanbridge.shared.ai.ChatMessage(role = "user", content = prompt),
+                            ),
+                            image = jpeg,
+                        )
+                        val spoken = answer.trim()
+                        if (spoken.isNotBlank() && !spoken.equals("Nothing new.", ignoreCase = true)) {
+                            IosChatPlatform.speak(spoken)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    PlatformLogger.w(ASSISTANT_TAG, "Ember watch interval failed: ${e.message}")
+                }
+                delay(intervalMs)
+            }
+        }
+        return true
     }
 
     /** Glasses with a display (MemoMind) also show the answer, as on Android. */

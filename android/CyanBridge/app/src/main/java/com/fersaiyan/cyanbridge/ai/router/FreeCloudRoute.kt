@@ -29,7 +29,8 @@ import com.fersaiyan.cyanbridge.shared.settings.AgentProviderType
 object FreeCloudRoute {
     private const val TAG = "FreeCloudRoute"
 
-    fun active(context: Context): Boolean {
+    fun active(context: Context): Boolean = false // cloud inference removed; local models only
+    fun _active(context: Context): Boolean {
         if (ProSubscriptionPrefs.isActiveLocally(context)) return false
         if (RemoteOpenAiPrefs.isActive(context)) return false
         if (LocalAgentPrefs.getProviderType(context) == AgentProviderType.TASKER) return false

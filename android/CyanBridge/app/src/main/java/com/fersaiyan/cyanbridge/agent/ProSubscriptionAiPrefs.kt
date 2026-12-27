@@ -49,10 +49,7 @@ object ProSubscriptionAiPrefs {
      * open Live by themselves (since 2.6.0): they answer locally, and Live starts only when asked for
      * (the decision model's [live] route or the dashboard's Start Gemini Live button).
      */
-    fun shouldUseGeminiLiveForQuestions(isProActive: Boolean, questionsModel: String): Boolean {
-        if (!isProActive) return false
-        return ProLiveModelChoice.isLiveModel(normalizeModel(questionsModel))
-    }
+    fun shouldUseGeminiLiveForQuestions(isProActive: Boolean, questionsModel: String): Boolean = false // cloud inference removed; local models only
 
     /** Glasses photo/voice questions and transcription: the Non-live model. */
     fun getQuestionsModel(context: Context): String = getRequestsModel(context)

@@ -34,10 +34,8 @@ object FreeCloudFallback {
      * questions last. Once the relay says they are used up ([limitReachedToday]) the installed model answers until the
      * next UTC day. Without a usable model the questions stay on free cloud (the relay then brings the offer).
      */
-    fun routes(readiness: LocalModelReadiness?, weakPhoneChoice: WeakPhoneChoice?, limitReachedToday: Boolean): Boolean =
-        applies(readiness) ||
-            (weakPhoneChoice == WeakPhoneChoice.CLOUD && !limitReachedToday &&
-                (readiness == LocalModelReadiness.Ready || readiness == LocalModelReadiness.Preparing))
+    // Local-only build: free cloud never routes, whatever the readiness or weak-phone choice.
+    fun routes(readiness: LocalModelReadiness?, weakPhoneChoice: WeakPhoneChoice?, limitReachedToday: Boolean): Boolean = false
 
     /**
      * After the relay's daily limit: answer with the installed model instead of offering downloads (a weak phone that

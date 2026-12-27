@@ -31,7 +31,8 @@ internal class GeminiLiveQuestions(
     private val route: () -> GlassesAssistantRoute,
     private val languageTag: () -> String,
 ) {
-    fun shouldUseForQuestions(providerType: AgentProviderType): Boolean {
+    fun shouldUseForQuestions(providerType: AgentProviderType): Boolean = false // Gemini Live removed; use local/custom endpoint
+    fun _shouldUseForQuestions(providerType: AgentProviderType): Boolean {
         if (providerType != AgentProviderType.PRO_SUBSCRIPTION) return false
         // Owner, 2026-12-03: questions stay on the Non-live route while Walking Aid runs. Live would open its own
         // glasses stream next to Walking Aid's and listen continuously over its narration.
@@ -64,20 +65,28 @@ internal class GeminiLiveQuestions(
      */
     /** Free Live for non-paid users, the Pro mode for paid plans. [source] names the caller in the log. */
     fun startNow(source: String = "dashboard") {
+        // Gemini Live disabled. Prefer local model or configured custom (OpenAI-compatible) endpoint.
         val context = env.host?.activity ?: env.appContext
-        val baseImagePrompt = ImageQuestionPromptResolver.baseQuestion(
-            settings = ImageQuestionPreferences.get(context),
-            userQuestion = null,
-        )
-        val useRelay = !hasPaidPlan(context)
-        Log.i("GeminiLive", "Live started from $source useRelay=$useRelay")
-        GeminiLivePermissionGateActivity.launch(
-            context = context,
-            language = languageTag(),
-            imagePrompt = baseImagePrompt,
-            initialPrompt = null,
-            useRelay = useRelay,
-        )
+        Log.i("LiveMode", "LiveMode redirected from Gemini Live to local/custom endpoint (source=$source)")
+        // Trigger the existing local/custom voice question path instead of Gemini Live.
+        // Callers that expect continuous Live will fall back to turn-based local inference.
+        env.scope.launch {
+            try {
+                // Prefer custom endpoint if active, otherwise local models.
+                val provider = com.fersaiyan.cyanbridge.localmodels.provider.LocalModelsProvider()
+                // A minimal continuous-style prompt for camera live description.
+                val prompt = "Describe what you see from the glasses camera continuously and concisely."
+                provider.streamChat(
+                    context = context,
+                    messages = listOf(mapOf("role" to "user", "content" to prompt)),
+                    onToken = { /* spoken by existing TTS path */ },
+                    requestPriority = com.fersaiyan.cyanbridge.localmodels.provider.LocalModelRequestPriority.QUESTION,
+                    owner = com.fersaiyan.cyanbridge.localmodels.provider.LocalGenerationOwner.QUESTION,
+                )
+            } catch (e: Exception) {
+                Log.w("LiveMode", "Local/custom LiveMode failed: ${e.message}")
+            }
+        }
     }
 
     private fun hasPaidPlan(context: android.content.Context): Boolean =

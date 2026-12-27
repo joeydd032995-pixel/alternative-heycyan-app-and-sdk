@@ -64,6 +64,15 @@ object AssistantPrefs {
         val studioBridgeEnabled = boolean("studio_bridge_enabled", false)
     }
 
+    /** Ember watch loop (local-only build): interval glasses photo to the RemoteOpenAi endpoint. */
+    object EmberWatch : PrefsFile("ember_watch") {
+        val intervalSeconds = int("interval_seconds", 20)
+        val prompt = string(
+            "prompt",
+            "Watch mode photo from Joey's glasses. Say only what changed or what matters, in one short sentence. If nothing matters, say: Nothing new.",
+        )
+    }
+
     object RemoteOpenAiSecrets : PrefsFile("remote_openai_secrets", secure = true) {
         val apiKey = string("api_key", "")
     }
@@ -143,6 +152,6 @@ object AssistantPrefs {
 
     val files: List<PrefsFile> = listOf(
         Provider, WakeWord, ImageQuestions, LegacyVisionProfile, Language, GeminiLive,
-        RemoteOpenAi, RemoteOpenAiSecrets, QuestionRouting, VoiceShortcuts, Weather,
+        RemoteOpenAi, RemoteOpenAiSecrets, EmberWatch, QuestionRouting, VoiceShortcuts, Weather,
     )
 }
