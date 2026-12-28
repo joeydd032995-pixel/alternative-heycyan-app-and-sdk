@@ -46,9 +46,12 @@ struct CyanBridgeKMPHostApp: App {
             // Compose handles the keyboard (imePadding) and safe areas (WindowInsets) itself.
             // Letting SwiftUI also shrink the view above the keyboard doubled the offset and
             // pushed the chat composer to the top; it also left a black band under the tab bar.
-            ComposeView()
-                .ignoresSafeArea()
-                .onOpenURL { url in SdkGlassesSetup.handle(url: url) }
+            ZStack(alignment: .bottomTrailing) {
+                ComposeView()
+                    .ignoresSafeArea()
+                    .onOpenURL { url in SdkGlassesSetup.handle(url: url) }
+                MuseGadgetSpikeOverlay()
+            }
         }
     }
 }

@@ -35,6 +35,7 @@
 		BB9E74E1FE /* MediaGalleryViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = BB48D45A88 /* MediaGalleryViewController.m */; };
 		CB2000012F00000100CB0001 /* CyanBridgeKMPHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000022F00000100CB0001 /* CyanBridgeKMPHostApp.swift */; };
 		CB2000112F00000100CB0001 /* QCSDKGlassesBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000122F00000100CB0001 /* QCSDKGlassesBridge.swift */; };
+		CB8000012F00000100CB0001 /* MuseGadgetSpike.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8000022F00000100CB0001 /* MuseGadgetSpike.swift */; };
 		CB2000132F00000100CB0001 /* IosSecurityBridgeImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000142F00000100CB0001 /* IosSecurityBridgeImpl.swift */; };
 		CB2000152F00000100CB0001 /* LocalModelBridgeImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000162F00000100CB0001 /* LocalModelBridgeImpl.swift */; };
 		CB2000192F00000100CB0001 /* CyanLocalModels in Frameworks */ = {isa = PBXBuildFile; productRef = CB2000182F00000100CB0001 /* CyanLocalModels */; };
@@ -163,6 +164,7 @@
 		CB2000032F00000100CB0001 /* CyanBridgeKMPHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CyanBridgeKMPHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CB20000D2F00000100CB0001 /* CyanBridgeKMPHost.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CyanBridgeKMPHost.entitlements; sourceTree = "<group>"; };
 		CB2000122F00000100CB0001 /* QCSDKGlassesBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QCSDKGlassesBridge.swift; sourceTree = "<group>"; };
+		CB8000022F00000100CB0001 /* MuseGadgetSpike.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/MuseGadgetSpike.swift; sourceTree = "<group>"; };
 		CB2000142F00000100CB0001 /* IosSecurityBridgeImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosSecurityBridgeImpl.swift; sourceTree = "<group>"; };
 		CB2000162F00000100CB0001 /* LocalModelBridgeImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelBridgeImpl.swift; sourceTree = "<group>"; };
 		CB6000022F00000100CB0001 /* LiteRtModelBridgeImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRtModelBridgeImpl.swift; sourceTree = "<group>"; };
@@ -322,6 +324,7 @@
 			children = (
 				CB2000022F00000100CB0001 /* CyanBridgeKMPHostApp.swift */,
 				CB2000122F00000100CB0001 /* QCSDKGlassesBridge.swift */,
+				CB8000022F00000100CB0001 /* MuseGadgetSpike.swift */,
 				CB4000012F00000100CB0001 /* MoyoungGlassesBridge.swift */,
 				CB4000032F00000100CB0001 /* MetaGlassesBridge.swift */,
 				CB4000052F00000100CB0001 /* MentraGlassesBridge.swift */,
@@ -667,6 +670,7 @@
 				CB2000012F00000100CB0001 /* CyanBridgeKMPHostApp.swift in Sources */,
 				CB7300022F00000100CB0001 /* CyanBridgeIntents.swift in Sources */,
 				CB2000112F00000100CB0001 /* QCSDKGlassesBridge.swift in Sources */,
+				CB8000012F00000100CB0001 /* MuseGadgetSpike.swift in Sources */,
 				CB4000022F00000100CB0001 /* MoyoungGlassesBridge.swift in Sources */,
 				CB4000042F00000100CB0001 /* MetaGlassesBridge.swift in Sources */,
 				CB4000062F00000100CB0001 /* MentraGlassesBridge.swift in Sources */,
