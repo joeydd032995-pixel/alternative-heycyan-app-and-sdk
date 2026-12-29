@@ -55,14 +55,14 @@ enum GadgetStore {
     }
 
     static var suffix: String { String(mac.replacingOccurrences(of: ":", with: "").suffix(6)) }
-    static var nodeId: String { get("node_id") ?? ("gadget-" + suffix) }
+    static var nodeId: String { Self.get("node_id") ?? ("gadget-" + suffix) }
     static var bleName: String { "MuseGadget" + suffix.uppercased() }
     static var deviceId: String { "hatch-link:" + mac }
     static let firmwareVersion = "0.2.0-ember"
 
     static var sdkToken: String? {
-        get { get("sdk_token") }
-        set { set("sdk_token", newValue) }
+        get { Self.get("sdk_token") }
+        set { Self.set("sdk_token", newValue) }
     }
 
     struct Pairing: Codable {
