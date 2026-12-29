@@ -401,7 +401,9 @@ final class LinkSession: NSObject, ObservableObject {
                 UInt32(littleEndian: $0.load(as: UInt32.self))
             }
             if length == 0 {
-                controlBuffer.removeFirst(4)
+                // Data.removeFirst advances startIndex; rebase so later
+                // 0-based subdata ranges stay valid (crash on 2nd message).
+                controlBuffer = Data(controlBuffer.dropFirst(4))
                 continue
             }
             if length > 4 * 1024 * 1024 {
@@ -409,8 +411,8 @@ final class LinkSession: NSObject, ObservableObject {
                 return "closed"
             }
             guard controlBuffer.count >= 4 + Int(length) else { break }
-            let jsonData = controlBuffer.subdata(in: 4..<(4 + Int(length)))
-            controlBuffer.removeFirst(4 + Int(length))
+            let jsonData = Data(controlBuffer.dropFirst(4).prefix(Int(length)))
+            controlBuffer = Data(controlBuffer.dropFirst(4 + Int(length)))
             if let outcome = handleControlMessage(jsonData) { return outcome }
         }
         return nil
@@ -655,8 +657,11 @@ final class LinkSession: NSObject, ObservableObject {
         streams[streamId] = StreamWaiter(onChunk: { chunk, _ in
             buffer.append(chunk)
             while let newline = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: 0..<newline)
-                buffer.removeFirst(newline + 1)
+                // newline is an absolute Data index; after removeFirst the
+                // startIndex is no longer 0 and subdata(0..<newline) traps
+                // on the second NDJSON line (crash on every chat send).
+                let line = Data(buffer[buffer.startIndex..<newline])
+                buffer = Data(buffer.dropFirst(newline - buffer.startIndex + 1))
                 guard line.count <= 256 * 1024,
                       let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                       obj["type"] as? String == "event" else { continue }
