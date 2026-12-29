@@ -270,7 +270,7 @@ final class LinkSession: NSObject, ObservableObject {
     private func registerMessage(id: String) -> [String: Any] {
         let commands: [String: Any] = [
             "glasses.photo": [
-                "description": "Capture a still from the YO1PLUS glasses camera. Returns payload {format:\"jpeg-base64\", data_base64}. Image is downscaled to fit the control channel. Timeout 35s.",
+                "description": "Capture a still from the YO1PLUS glasses camera and deliver it into the main chat as a viewable image message (the invoke result itself is not rendered as an image). Returns payload {delivered_to_chat, message_id, bytes}; if chat delivery fails, falls back to {format:\"jpeg-base64\", data_base64}. Timeout 35s.",
                 "required": [String: Any](),
                 "optional": [String: Any](),
                 "timeout_ms": 35000,
@@ -460,7 +460,7 @@ final class LinkSession: NSObject, ObservableObject {
             sendResult(id: id, ok: true, payload: [
                 "format": "markdown",
                 "guide": "# YO1PLUS glasses (CyanBridge fork)\n\nJoey's smart glasses bridged through an iPhone. "
-                    + "glasses.photo captures a still from the glasses camera. "
+                    + "glasses.photo captures a still and posts it into the main chat as a viewable image message; read it there, the invoke result carries only delivery metadata (base64 fallback only if delivery fails). "
                     + "glasses.speak speaks text aloud. glasses.status reports connection/battery. "
                     + "Session is on-demand: invokes land while the phone app is awake.",
             ])
@@ -509,10 +509,26 @@ final class LinkSession: NSObject, ObservableObject {
                     return
                 }
                 let fitted = Self.fitJpeg(jpeg, maxBytes: 180 * 1024)
-                self.sendResult(id: id, ok: true, payload: [
-                    "format": "jpeg-base64",
-                    "data_base64": fitted.base64EncodedString(),
-                ])
+                // The jpeg-base64 result convention (ESP32 camera.capture)
+                // is not rendered as a viewable image for the agent, so
+                // deliver the frame through the chat image path instead:
+                // it lands in the main chat as an image message. Keep the
+                // base64 payload only as a fallback if delivery fails.
+                if let messageId = await self.sendChat(
+                    message: "Glasses photo (captured via glasses.photo).",
+                    imageJpeg: fitted) {
+                    self.sendResult(id: id, ok: true, payload: [
+                        "delivered_to_chat": true,
+                        "message_id": messageId,
+                        "bytes": fitted.count,
+                    ])
+                } else {
+                    self.sendResult(id: id, ok: true, payload: [
+                        "delivered_to_chat": false,
+                        "format": "jpeg-base64",
+                        "data_base64": fitted.base64EncodedString(),
+                    ])
+                }
             default:
                 self.sendResult(id: id, ok: false, error: "unsupported command: \(command)")
             }
