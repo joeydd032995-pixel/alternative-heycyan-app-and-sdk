@@ -156,6 +156,22 @@ internal class IosAppController {
     private val meetingRecorder = IosMeetingRecorder(chatAiService, notesRepository)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     init {
+        // Muse Gadget (Swift host) glasses capabilities: photo, speak, status.
+        IosMuseGadgetRegistry.glasses = object : IosMuseGadgetGlasses {
+            override fun capturePhoto(done: (platform.Foundation.NSData?) -> Unit) {
+                scope.launch {
+                    val jpeg = runCatching { selectedDevice.captureLiveStill() }.getOrNull()
+                    done(jpeg?.toNSData())
+                }
+            }
+
+            override fun speak(text: String) = speakAloud(text)
+
+            override fun status(): String {
+                val battery = _dashboardState.value.batteryPercent
+                return "glasses linked=${selectedDevice.isLinked} battery=${battery?.toString() ?: "unknown"}"
+            }
+        }
         com.fersaiyan.cyanbridge.shared.glasses.guide.GlassesWakePhrase.selected = {
             val session = if (selectedDeviceClass == DeviceClass.EYEVUE) eyevue.firmwareSession.state.value else null
             com.fersaiyan.cyanbridge.shared.glasses.guide.GlassesWakePhrase.of(

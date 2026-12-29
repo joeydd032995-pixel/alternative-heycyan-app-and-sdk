@@ -36,6 +36,14 @@
 		CB2000012F00000100CB0001 /* CyanBridgeKMPHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000022F00000100CB0001 /* CyanBridgeKMPHostApp.swift */; };
 		CB2000112F00000100CB0001 /* QCSDKGlassesBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000122F00000100CB0001 /* QCSDKGlassesBridge.swift */; };
 		CB8000012F00000100CB0001 /* MuseGadgetSpike.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8000022F00000100CB0001 /* MuseGadgetSpike.swift */; };
+		CB8001072F00000100CB0001 /* GadgetPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002072F00000100CB0001 /* GadgetPanel.swift */; };
+		CB8001062F00000100CB0001 /* LinkSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002062F00000100CB0001 /* LinkSession.swift */; };
+		CB8001052F00000100CB0001 /* PairingPeripheral.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002052F00000100CB0001 /* PairingPeripheral.swift */; };
+		CB8001042F00000100CB0001 /* Proto.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002042F00000100CB0001 /* Proto.swift */; };
+		CB8001032F00000100CB0001 /* NoiseXX.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002032F00000100CB0001 /* NoiseXX.swift */; };
+		CB8001022F00000100CB0001 /* MuseApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002022F00000100CB0001 /* MuseApi.swift */; };
+		CB8001012F00000100CB0001 /* PairingCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002012F00000100CB0001 /* PairingCrypto.swift */; };
+		CB8001002F00000100CB0001 /* GadgetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8002002F00000100CB0001 /* GadgetStore.swift */; };
 		CB2000132F00000100CB0001 /* IosSecurityBridgeImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000142F00000100CB0001 /* IosSecurityBridgeImpl.swift */; };
 		CB2000152F00000100CB0001 /* LocalModelBridgeImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2000162F00000100CB0001 /* LocalModelBridgeImpl.swift */; };
 		CB2000192F00000100CB0001 /* CyanLocalModels in Frameworks */ = {isa = PBXBuildFile; productRef = CB2000182F00000100CB0001 /* CyanLocalModels */; };
@@ -165,6 +173,14 @@
 		CB20000D2F00000100CB0001 /* CyanBridgeKMPHost.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CyanBridgeKMPHost.entitlements; sourceTree = "<group>"; };
 		CB2000122F00000100CB0001 /* QCSDKGlassesBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QCSDKGlassesBridge.swift; sourceTree = "<group>"; };
 		CB8000022F00000100CB0001 /* MuseGadgetSpike.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/MuseGadgetSpike.swift; sourceTree = "<group>"; };
+		CB8002072F00000100CB0001 /* GadgetPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/GadgetPanel.swift; sourceTree = "<group>"; };
+		CB8002062F00000100CB0001 /* LinkSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/LinkSession.swift; sourceTree = "<group>"; };
+		CB8002052F00000100CB0001 /* PairingPeripheral.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/PairingPeripheral.swift; sourceTree = "<group>"; };
+		CB8002042F00000100CB0001 /* Proto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/Proto.swift; sourceTree = "<group>"; };
+		CB8002032F00000100CB0001 /* NoiseXX.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/NoiseXX.swift; sourceTree = "<group>"; };
+		CB8002022F00000100CB0001 /* MuseApi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/MuseApi.swift; sourceTree = "<group>"; };
+		CB8002012F00000100CB0001 /* PairingCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/PairingCrypto.swift; sourceTree = "<group>"; };
+		CB8002002F00000100CB0001 /* GadgetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseGadget/GadgetStore.swift; sourceTree = "<group>"; };
 		CB2000142F00000100CB0001 /* IosSecurityBridgeImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosSecurityBridgeImpl.swift; sourceTree = "<group>"; };
 		CB2000162F00000100CB0001 /* LocalModelBridgeImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelBridgeImpl.swift; sourceTree = "<group>"; };
 		CB6000022F00000100CB0001 /* LiteRtModelBridgeImpl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteRtModelBridgeImpl.swift; sourceTree = "<group>"; };
@@ -325,6 +341,14 @@
 				CB2000022F00000100CB0001 /* CyanBridgeKMPHostApp.swift */,
 				CB2000122F00000100CB0001 /* QCSDKGlassesBridge.swift */,
 				CB8000022F00000100CB0001 /* MuseGadgetSpike.swift */,
+				CB8002072F00000100CB0001 /* GadgetPanel.swift */,
+				CB8002062F00000100CB0001 /* LinkSession.swift */,
+				CB8002052F00000100CB0001 /* PairingPeripheral.swift */,
+				CB8002042F00000100CB0001 /* Proto.swift */,
+				CB8002032F00000100CB0001 /* NoiseXX.swift */,
+				CB8002022F00000100CB0001 /* MuseApi.swift */,
+				CB8002012F00000100CB0001 /* PairingCrypto.swift */,
+				CB8002002F00000100CB0001 /* GadgetStore.swift */,
 				CB4000012F00000100CB0001 /* MoyoungGlassesBridge.swift */,
 				CB4000032F00000100CB0001 /* MetaGlassesBridge.swift */,
 				CB4000052F00000100CB0001 /* MentraGlassesBridge.swift */,
@@ -671,6 +695,14 @@
 				CB7300022F00000100CB0001 /* CyanBridgeIntents.swift in Sources */,
 				CB2000112F00000100CB0001 /* QCSDKGlassesBridge.swift in Sources */,
 				CB8000012F00000100CB0001 /* MuseGadgetSpike.swift in Sources */,
+				CB8001072F00000100CB0001 /* GadgetPanel.swift in Sources */,
+				CB8001062F00000100CB0001 /* LinkSession.swift in Sources */,
+				CB8001052F00000100CB0001 /* PairingPeripheral.swift in Sources */,
+				CB8001042F00000100CB0001 /* Proto.swift in Sources */,
+				CB8001032F00000100CB0001 /* NoiseXX.swift in Sources */,
+				CB8001022F00000100CB0001 /* MuseApi.swift in Sources */,
+				CB8001012F00000100CB0001 /* PairingCrypto.swift in Sources */,
+				CB8001002F00000100CB0001 /* GadgetStore.swift in Sources */,
 				CB4000022F00000100CB0001 /* MoyoungGlassesBridge.swift in Sources */,
 				CB4000042F00000100CB0001 /* MetaGlassesBridge.swift in Sources */,
 				CB4000062F00000100CB0001 /* MentraGlassesBridge.swift in Sources */,

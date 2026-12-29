@@ -1,0 +1,164 @@
+import CyanBridgeShared
+import SwiftUI
+
+/// Muse Gadget panel: pairing, SDK token, session connect, route toggle,
+/// test actions, logs. Endpoint route stays the fallback.
+struct MuseGadgetOverlay: View {
+    @ObservedObject var pairing = PairingPeripheral.shared
+    @ObservedObject var session = LinkSession.shared
+    @State private var expanded = false
+    @State private var sdkTokenField = ""
+    @State private var chatField = ""
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if expanded {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Muse Gadget").font(.headline)
+                        Text("\(GadgetStore.bleName) · \(GadgetStore.nodeId)")
+                            .font(.caption.monospaced())
+                        Text(pairing.paired ? "Paired" : "Not paired")
+                            .font(.caption.bold())
+                        Text(session.registered ? "Session registered"
+                             : session.connected ? "Session connecting" : "Session off")
+                            .font(.caption)
+
+                        SecureField("SDK token (mgst_…)", text: $sdkTokenField)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                        HStack {
+                            Button("Save token") {
+                                GadgetStore.sdkToken = sdkTokenField.trimmingCharacters(in: .whitespaces)
+                                sdkTokenField = ""
+                                pairing.note("sdk token saved to Keychain")
+                            }
+                            Button(pairing.advertising ? "Stop pairing" : "Start pairing") {
+                                pairing.advertising ? pairing.stop() : pairing.start()
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+
+                        HStack {
+                            Button(session.connected ? "Disconnect" : "Connect session") {
+                                session.connected ? session.disconnect() : session.connect()
+                            }
+                            Button("Unpair") {
+                                GadgetStore.unpair()
+                                pairing.paired = false
+                                session.disconnect()
+                                pairing.note("unpaired locally")
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+
+                        Toggle("Use SDK route (off = endpoint fallback)", isOn: $session.useSdkRoute)
+                            .font(.caption)
+
+                        HStack {
+                            TextField("Ask Ember…", text: $chatField)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption)
+                            Button("Send") {
+                                let text = chatField
+                                chatField = ""
+                                Task { await askAndSpeak(text: text, image: nil) }
+                            }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                        }
+                        HStack {
+                            Button("Photo ask") {
+                                Task { await photoAsk() }
+                            }
+                            Button("Speak test") {
+                                IosMuseGadgetRegistry.shared.glasses?.speak(text: "Gadget speak test.")
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+
+                        ForEach(Array((pairing.log + session.log).suffix(14).enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.caption2.monospaced()).lineLimit(2)
+                        }
+                    }
+                    .padding(12)
+                }
+                .frame(maxWidth: 340, maxHeight: 520)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+            Button(expanded ? "Hide gadget" : "Muse gadget") {
+                expanded.toggle()
+            }
+            .font(.caption)
+            .padding(8)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+        .padding()
+    }
+
+    private func photoAsk() async {
+        guard let glasses = IosMuseGadgetRegistry.shared.glasses else {
+            session.note("glasses bridge unavailable")
+            return
+        }
+        let jpeg: Data? = await withCheckedContinuation { continuation in
+            var resumed = false
+            glasses.capturePhoto { data in
+                if !resumed {
+                    resumed = true
+                    continuation.resume(returning: data as Data?)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                if !resumed {
+                    resumed = true
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+        guard let jpeg else {
+            session.note("photo capture failed")
+            return
+        }
+        await askAndSpeak(text: "Describe what is in front of me briefly.", image: jpeg)
+    }
+
+    private func askAndSpeak(text: String, image: Data?) async {
+        guard session.connected else {
+            session.note("connect session first")
+            return
+        }
+        var replyText = ""
+        var done = false
+        let streamId = session.subscribe { event in
+            let payload = event["payload"] as? [String: Any] ?? [:]
+            switch event["event"] as? String {
+            case "delta.text_append":
+                replyText += payload["text"] as? String ?? ""
+            case "delta.message_done", "message.assistant":
+                if let display = payload["display_text"] as? String, !display.isEmpty {
+                    replyText = display
+                } else if let content = payload["content"] as? String, !content.isEmpty {
+                    replyText = content
+                }
+                done = true
+            default:
+                break
+            }
+        }
+        _ = streamId
+        let ack = await session.sendChat(message: text, imageJpeg: image)
+        guard ack != nil else { return }
+        for _ in 0..<120 where !done {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        let spoken = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.note("reply: \(String(spoken.prefix(120)))")
+        if !spoken.isEmpty {
+            IosMuseGadgetRegistry.shared.glasses?.speak(text: spoken)
+        }
+    }
+}
