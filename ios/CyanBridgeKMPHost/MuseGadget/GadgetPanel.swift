@@ -91,6 +91,18 @@ struct MuseGadgetOverlay: View {
                         Divider()
                         Text("Watch triggers + object memory").font(.caption.bold())
                         Text(watch.statusLine).font(.caption)
+                        Picker("Check every", selection: $watch.intervalPreset) {
+                            Text("5s").tag(5.0)
+                            Text("10s").tag(10.0)
+                            Text("15s").tag(15.0)
+                            Text("30s").tag(30.0)
+                            Text("60s").tag(60.0)
+                        }
+                        .pickerStyle(.segmented)
+                        if watch.intervalPreset < 15 {
+                            Text("Fast cadence: heavy battery + vision-call burn. Alerts still deduped (5 min server, 2 min client).")
+                                .font(.caption2)
+                        }
                         Toggle("Object memory (update last-seen on watch frames)",
                                isOn: $watch.objectMemory)
                             .font(.caption)

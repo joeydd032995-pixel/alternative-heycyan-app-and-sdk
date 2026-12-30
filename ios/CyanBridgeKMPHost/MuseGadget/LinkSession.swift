@@ -467,11 +467,11 @@ final class LinkSession: NSObject, ObservableObject {
                 "optional": [String: Any](),
             ],
             "glasses.watch_start": [
-                "description": "Start watch triggers: periodic glasses frames checked against Joey's saved triggers; spoken alert on match, repeat alerts deduped. Optional params target (string, registers 'watch for target'), interval_seconds (15-300, default 30), max_minutes (default 120, auto-stop), object_memory (bool, default on: frames also update tracked-object last-seen). Only runs while session connected. Returns {summary, status}.",
+                "description": "Start watch triggers: periodic glasses frames checked against Joey's saved triggers; spoken alert on match, repeat alerts deduped. Optional params target (string, registers 'watch for target'), interval_seconds (5-300, presets 5/10/15/30/60, default 30; 5-10s drains battery and spends vision calls fast), max_minutes (default 120, auto-stop), object_memory (bool, default on: frames also update tracked-object last-seen). Only runs while session connected. Returns {summary, status}.",
                 "required": [String: Any](),
                 "optional": [
                     "target": ["type": "string", "description": "What to watch for."],
-                    "interval_seconds": ["type": "number", "description": "Frame cadence."],
+                    "interval_seconds": ["type": "number", "description": "Frame cadence seconds, 5-300."],
                     "max_minutes": ["type": "number", "description": "Auto-stop limit."],
                     "object_memory": ["type": "boolean", "description": "Update object last-seen."],
                 ],
@@ -967,6 +967,13 @@ final class WatchEngine: ObservableObject {
     @Published var statusLine = "Watch off"
     @Published var checks = 0
     @Published var alerts = 0
+    @Published var intervalPreset: Double =
+        UserDefaults.standard.object(forKey: "museGadgetWatchInterval") as? Double ?? 30 {
+        didSet {
+            UserDefaults.standard.set(intervalPreset, forKey: "museGadgetWatchInterval")
+            if running { intervalSeconds = min(max(intervalPreset, 5), 300) }
+        }
+    }
     @Published var objectMemory: Bool =
         UserDefaults.standard.object(forKey: "museGadgetObjectMemory") as? Bool ?? true {
         didSet { UserDefaults.standard.set(objectMemory, forKey: "museGadgetObjectMemory") }
@@ -992,7 +999,7 @@ final class WatchEngine: ObservableObject {
     func start(target: String?, interval: Double?, maxMinutes: Double?,
                objectMemory: Bool?) async -> String {
         if let objectMemory { self.objectMemory = objectMemory }
-        intervalSeconds = min(max(interval ?? 30, 15), 300)
+        intervalSeconds = min(max(interval ?? intervalPreset, 5), 300)
         self.maxMinutes = min(max(maxMinutes ?? 120, 1), 720)
         guard GadgetStore.endpointToken != nil else {
             return "Watch needs the endpoint token saved in the gadget panel first."
@@ -1022,13 +1029,18 @@ final class WatchEngine: ObservableObject {
                         text: "Watch stopped, time limit reached.")
                     return
                 }
+                let cycleStart = Date()
                 if LinkSession.shared.connected {
                     await self.checkOnce()
                 } else {
                     self.setStatus("paused, session disconnected")
                 }
+                // Sleep only the remainder so 5s means ~5s cadence,
+                // not 5s plus vision-check time.
+                let elapsed = Date().timeIntervalSince(cycleStart)
+                let remain = max(0, self.intervalSeconds - elapsed)
                 try? await Task.sleep(
-                    nanoseconds: UInt64(self.intervalSeconds * 1_000_000_000))
+                    nanoseconds: UInt64(remain * 1_000_000_000))
             }
         }
         return summary
