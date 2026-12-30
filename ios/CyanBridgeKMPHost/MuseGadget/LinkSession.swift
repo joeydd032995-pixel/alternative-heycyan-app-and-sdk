@@ -92,6 +92,8 @@ final class LinkSession: NSObject, ObservableObject {
     }
     private var streams: [Int64: StreamWaiter] = [:]
     private var invokeSlots = 0
+    private var photoInFlight = false
+    private var lastPhotoOutcome = "none"
 
     func note(_ line: String) {
         DispatchQueue.main.async {
@@ -648,6 +650,7 @@ final class LinkSession: NSObject, ObservableObject {
             + " repairs=\(keepAliveRestarts) (last \(ago(lastKeepAliveRepair)))"
             + " pong=\(ago(lastPongAt)) inbound=\(ago(lastInboundAt))"
             + " reconnects=\(reconnectCount) lastOutcome=\(lastOutcome)"
+            + " photo=\(photoInFlight ? "in-flight" : lastPhotoOutcome)"
             + " lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled)"
             + " thermal=\(thermal)"
             + " battery=\(battery < 0 ? "?" : "\(Int(battery * 100))%")"
@@ -681,10 +684,10 @@ final class LinkSession: NSObject, ObservableObject {
     private func registerMessage(id: String) -> [String: Any] {
         let commands: [String: Any] = [
             "glasses.photo": [
-                "description": "Capture a full-resolution photo from the YO1PLUS glasses camera (saved-photo shutter + download of the original file over the glasses Wi-Fi hotspot; may surface iOS join prompt, tens of seconds) and deliver it into the main chat as a viewable image message. Falls back to the sharp BLE still (320x180 on Eyevue) if full-res fails; payload source says which. Returns {delivered_to_chat, message_id, bytes, dimensions, source}; base64 fallback if chat delivery fails. Timeout 240s.",
+                "description": "Capture a full-resolution photo from the YO1PLUS glasses camera (saved-photo shutter + download of the original over the glasses Wi-Fi hotspot; iOS may need the join approved with CyanBridge foregrounded). ASYNC: returns {accepted:true, async:true} immediately (the runtime invoke cap is ~125s, a hotspot transfer can exceed it); the photo then lands in the main chat as an image message captioned with dimensions+source (full-res-wifi, or sharp-ble-fallback 320x180 if Wi-Fi fails after a retry). Wait for that chat message; do not re-invoke while one is in flight (re-invokes return already_running). A failure also posts a chat message.",
                 "required": [String: Any](),
                 "optional": [String: Any](),
-                "timeout_ms": 240000,
+                "timeout_ms": 30000,
             ],
             "glasses.speak": [
                 "description": "Speak text aloud through the glasses/phone TTS. Param text (string, required). Returns {spoken:true}.",
@@ -923,67 +926,33 @@ final class LinkSession: NSObject, ObservableObject {
                 self.sendResult(id: id, ok: true, payload: [
                     "status": status + " | " + self.diagnostics])
             case "glasses.photo":
-                guard let glasses = IosMuseGadgetRegistry.shared.glasses else {
+                // ASYNC + single-flight. The runtime caps invokes at ~125s
+                // no matter what timeout_ms registers, and a hotspot
+                // transfer (join prompt + reach + download, plus a retry)
+                // can exceed that: the old synchronous path timed out at
+                // the cap while the Kotlin capture kept running and held
+                // the hotspot claim/lease, so Joey's next invoke failed
+                // instantly on wifi.inUse and fell back to 320x180.
+                // Return accepted at once; deliver to chat when ready.
+                if self.photoInFlight {
+                    self.sendResult(id: id, ok: true, payload: [
+                        "accepted": true, "async": true, "already_running": true,
+                        "delivery": "chat",
+                    ])
+                    return
+                }
+                guard IosMuseGadgetRegistry.shared.glasses != nil else {
                     self.sendResult(id: id, ok: false, error: "glasses bridge unavailable")
                     return
                 }
-                // Full-res first: saved-photo shutter + original file over the
-                // glasses hotspot. Eyevue's AI still is natively 320x180, so
-                // this is the only readable route. Sharp BLE still is fallback.
-                func capture(_ fullRes: Bool, timeout: Double) async -> Data? {
-                    await withCheckedContinuation { continuation in
-                        var resumed = false
-                        let done: (Data?) -> Void = { data in
-                            if !resumed {
-                                resumed = true
-                                continuation.resume(returning: data)
-                            }
-                        }
-                        if fullRes {
-                            glasses.capturePhotoFullRes { done($0 as Data?) }
-                        } else {
-                            glasses.capturePhotoSharp { done($0 as Data?) }
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { done(nil) }
-                    }
-                }
-                var source = "full-res-wifi"
-                var jpeg = await capture(true, timeout: 180)
-                if jpeg == nil {
-                    source = "sharp-ble-fallback"
-                    self.note("full-res photo failed; sharp BLE fallback")
-                    jpeg = await capture(false, timeout: 75)
-                }
-                guard let jpeg else {
-                    self.sendResult(id: id, ok: false, error: "photo capture failed or timed out")
-                    return
-                }
-                let enhanced = Self.enhanceForReading(jpeg)
-                let fitted = Self.fitJpeg(enhanced, maxBytes: 1536 * 1024)
-                let dims = UIImage(data: fitted).map {
-                    "\(Int($0.size.width * $0.scale))x\(Int($0.size.height * $0.scale))"
-                } ?? "unknown"
-                // The jpeg-base64 result convention (ESP32 camera.capture)
-                // is not rendered as a viewable image for the agent, so
-                // deliver the frame through the chat image path instead:
-                // it lands in the main chat as an image message. Keep the
-                // base64 payload only as a fallback if delivery fails.
-                if let messageId = await self.sendChat(
-                    message: "Glasses photo (captured via glasses.photo, \(dims), \(source)).",
-                    imageJpeg: fitted) {
-                    self.sendResult(id: id, ok: true, payload: [
-                        "delivered_to_chat": true,
-                        "message_id": messageId,
-                        "bytes": fitted.count,
-                        "dimensions": dims,
-                        "source": source,
-                    ])
-                } else {
-                    self.sendResult(id: id, ok: true, payload: [
-                        "delivered_to_chat": false,
-                        "format": "jpeg-base64",
-                        "data_base64": fitted.base64EncodedString(),
-                    ])
+                self.photoInFlight = true
+                self.sendResult(id: id, ok: true, payload: [
+                    "accepted": true, "async": true, "delivery": "chat",
+                ])
+                Task { [weak self] in
+                    guard let self else { return }
+                    defer { self.photoInFlight = false }
+                    await self.runPhotoCapture()
                 }
             case "glasses.watch_start":
                 let summary = await WatchEngine.shared.start(
@@ -1014,6 +983,69 @@ final class LinkSession: NSObject, ObservableObject {
             default:
                 self.sendResult(id: id, ok: false, error: "unsupported command: \(command)")
             }
+        }
+    }
+
+    /// Background full-res capture: up to two hotspot attempts (the
+    /// second after a cleanup pause so the glasses leave Wi-Fi mode and
+    /// the claim/lease from attempt one is fully released), then the
+    /// sharp BLE fallback. Always posts to chat: photo or honest failure.
+    private func runPhotoCapture() async {
+        guard let glasses = IosMuseGadgetRegistry.shared.glasses else { return }
+        func capture(_ fullRes: Bool, timeout: Double) async -> Data? {
+            await withCheckedContinuation { continuation in
+                var resumed = false
+                let done: (Data?) -> Void = { data in
+                    if !resumed {
+                        resumed = true
+                        continuation.resume(returning: data)
+                    }
+                }
+                if fullRes {
+                    glasses.capturePhotoFullRes { done($0 as Data?) }
+                } else {
+                    glasses.capturePhotoSharp { done($0 as Data?) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { done(nil) }
+            }
+        }
+        let started = Date()
+        var source = "full-res-wifi"
+        var jpeg: Data?
+        for attempt in 1...2 {
+            jpeg = await capture(true, timeout: 150)
+            if jpeg != nil { break }
+            self.note("full-res attempt \(attempt) failed after \(Int(Date().timeIntervalSince(started)))s")
+            if attempt == 1 {
+                // Let hotspot teardown finish before re-claiming.
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+            }
+        }
+        if jpeg == nil {
+            source = "sharp-ble-fallback"
+            self.note("full-res failed twice; sharp BLE fallback")
+            jpeg = await capture(false, timeout: 75)
+        }
+        let elapsed = Int(Date().timeIntervalSince(started))
+        guard let jpeg else {
+            self.lastPhotoOutcome = "failed \(elapsed)s"
+            _ = await self.sendChat(message:
+                "Glasses photo failed: full-res Wi-Fi and BLE fallback both came back empty after \(elapsed)s. "
+                + "Keep CyanBridge foregrounded, glasses on, and approve the iOS Wi-Fi join if it appears, then retry.")
+            return
+        }
+        let enhanced = Self.enhanceForReading(jpeg)
+        let fitted = Self.fitJpeg(enhanced, maxBytes: 1536 * 1024)
+        let dims = UIImage(data: fitted).map {
+            "\(Int($0.size.width * $0.scale))x\(Int($0.size.height * $0.scale))"
+        } ?? "unknown"
+        self.lastPhotoOutcome = "\(source) \(dims) \(elapsed)s"
+        self.note("photo delivered \(self.lastPhotoOutcome)")
+        if await self.sendChat(
+            message: "Glasses photo (captured via glasses.photo, \(dims), \(source)).",
+            imageJpeg: fitted) == nil {
+            _ = await self.sendChat(message:
+                "Glasses photo captured (\(dims), \(source)) but chat image delivery failed.")
         }
     }
 

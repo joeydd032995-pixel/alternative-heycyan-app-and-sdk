@@ -174,10 +174,26 @@ internal class IosWifiP2pManager : WifiP2pManager {
             NEHotspotConfiguration(sSID = ssid, passphrase = passphrase, isWEP = false)
         }
         // Saved (not join-once) so iOS asks "Join Wi-Fi network?" only the first time; leaving is done
-            // by turning the glasses' access point off (see disconnect).
-            configuration.joinOnce = false
-        return applyConfiguration(configuration).also { error ->
-            connectedSsid = if (error == null) ssid else null
+        // by turning the glasses' access point off (see disconnect).
+        configuration.joinOnce = false
+        var error = applyConfiguration(configuration)
+        if (error != null && !joinDeclined) {
+            // A saved configuration can go stale (glasses AP restarted, iOS
+            // silently refusing with no prompt shown). Drop it and re-apply
+            // once so iOS either joins or shows the prompt fresh.
+            PlatformLogger.w(TAG, "Hotspot join refused ($error); clearing saved config and retrying $ssid")
+            NEHotspotConfigurationManager.sharedManager.removeConfigurationForSSID(ssid)
+            delay(500L)
+            val retry = if (passphrase.isBlank()) {
+                NEHotspotConfiguration(sSID = ssid)
+            } else {
+                NEHotspotConfiguration(sSID = ssid, passphrase = passphrase, isWEP = false)
+            }
+            retry.joinOnce = false
+            error = applyConfiguration(retry)
+        }
+        return error.also { result ->
+            connectedSsid = if (result == null) ssid else null
         }
     }
 

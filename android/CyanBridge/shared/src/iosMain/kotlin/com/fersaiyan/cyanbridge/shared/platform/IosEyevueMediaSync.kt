@@ -69,12 +69,17 @@ internal class IosEyevueMediaSync(
      * gallery, and ends the transfer WITHOUT clearing glasses storage. Null on any failure.
      */
     suspend fun fetchNewestPhotoBytes(): ByteArray? {
-        if (job?.isCompleted == false) return null
-        if (!session.state.value.isConnected) return null
-        val lease = GlassesSessionCoordinator.tryAcquireLease(GlassesSession.MEDIA_SYNC) ?: return null
-        val hotspot = wifi.claim(live = false)
-        if (hotspot == null) {
-            GlassesSessionCoordinator.release(lease)
+        if (job?.isCompleted == false) {
+            PlatformLogger.w(TAG, "Full-res photo: media sync already running")
+            return null
+        }
+        if (!session.state.value.isConnected) {
+            PlatformLogger.w(TAG, "Full-res photo: glasses not connected")
+            return null
+        }
+        val lease = GlassesSessionCoordinator.tryAcquireLease(GlassesSession.MEDIA_SYNC)
+        if (lease == null) {
+            PlatformLogger.w(TAG, "Full-res photo: session lease busy")
             return null
         }
         val application = UIApplication.sharedApplication
@@ -82,46 +87,96 @@ internal class IosEyevueMediaSync(
         application.idleTimerDisabled = true
         val background = IosBackgroundExecution.begin("EyeVue full-res photo")
         try {
-            detail("Full-res photo: joining glasses Wi-Fi…")
-            val link = hotspot.open(wifi.profile()) { _, _ -> }
-            val profile = link.profile
-            var manifest: com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueManifest? = null
-            repeat(3) { attempt ->
-                if (manifest == null) {
-                    if (attempt > 0) delay(1_500L)
-                    val body = wifi.get(profile.manifestUrl)
-                    if (body != null) manifest = runCatching { profile.parseManifest(body) }.getOrNull()
+            // Two hotspot attempts: a refused/unreachable first try (stale
+            // Wi-Fi mode, join prompt missed, AP not up yet) gets one clean
+            // retry after teardown. Claim and lease are released on every
+            // path so a failed attempt never wedges the next capture.
+            var lastFailure = "unknown"
+            repeat(2) { attempt ->
+                if (attempt > 0) delay(RETRY_PAUSE_MS)
+                val hotspot = wifi.claim(live = false)
+                if (hotspot == null) {
+                    lastFailure = "Wi-Fi already in use"
+                    PlatformLogger.w(TAG, "Full-res photo attempt ${attempt + 1}: $lastFailure")
+                    return@repeat
+                }
+                try {
+                    detail("Full-res photo: joining glasses Wi-Fi (try ${attempt + 1})…")
+                    val link = hotspot.open(wifi.profile()) { step, ssid ->
+                        detail(
+                            when (step) {
+                                EyevueWifiStep.STARTING -> "Full-res photo: starting glasses Wi-Fi…"
+                                EyevueWifiStep.JOINING -> "Full-res photo: joining ${ssid.orEmpty()} — approve the iOS prompt if shown…"
+                                EyevueWifiStep.REACHING -> "Full-res photo: reaching glasses on ${ssid.orEmpty()}…"
+                            },
+                        )
+                    }
+                    val profile = link.profile
+                    var manifest: com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueManifest? = null
+                    repeat(3) { tryIndex ->
+                        if (manifest == null) {
+                            if (tryIndex > 0) delay(1_500L)
+                            val body = wifi.get(profile.manifestUrl)
+                            if (body != null) manifest = runCatching { profile.parseManifest(body) }.getOrNull()
+                        }
+                    }
+                    val newest = manifest?.items
+                        ?.filter { it.type == com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueMediaType.PHOTO }
+                        ?.maxWithOrNull(compareBy({ it.captureStamp() ?: "" }, { it.timecode }, { it.sizeBytes }))
+                    if (newest == null) {
+                        lastFailure = "no photo in glasses manifest"
+                        PlatformLogger.w(TAG, "Full-res photo attempt ${attempt + 1}: $lastFailure")
+                        return@repeat
+                    }
+                    detail("Full-res photo: downloading ${newest.fileName}…")
+                    var bytes: ByteArray? = null
+                    repeat(2) { tryIndex ->
+                        if (bytes == null) {
+                            if (tryIndex > 0) delay(1_000L)
+                            val response = PlatformHttpClient().get(profile.mediaUrl(newest))
+                            val body = response.bodyBytes
+                            if (response.isSuccessful && body != null && body.isNotEmpty() &&
+                                (profile.isTSeries || newest.sizeBytes <= 0L || body.size.toLong() == newest.sizeBytes)
+                            ) {
+                                bytes = body
+                            } else {
+                                PlatformLogger.w(
+                                    TAG,
+                                    "Full-res photo download try ${tryIndex + 1}: " +
+                                        "ok=${response.isSuccessful} ${body?.size ?: 0} of ${newest.sizeBytes} bytes",
+                                )
+                            }
+                        }
+                    }
+                    val downloaded = bytes
+                    if (downloaded == null) {
+                        lastFailure = "download incomplete"
+                        return@repeat
+                    }
+                    PlatformLogger.i(TAG, "Full-res photo ${newest.fileName}: ${downloaded.size} bytes")
+                    finished("Full-res photo downloaded (${downloaded.size / 1024} KB).", 1f)
+                    dismissJob?.cancel()
+                    dismissJob = scope.launch {
+                        delay(RESULT_VISIBLE_MS)
+                        host.updateDashboard { state -> if (state.transfer.isFinished) state.copy(transfer = GlassesTransferUiState()) else state }
+                    }
+                    return downloaded
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    lastFailure = error.message ?: error.toString()
+                    PlatformLogger.w(TAG, "Full-res photo attempt ${attempt + 1} failed: $lastFailure", error)
+                } finally {
+                    withContext(NonCancellable) {
+                        // No-clear finish packet: the glasses keep every file.
+                        wifi.release(hotspot, EyevueProtocol.buildFinishTransferPacket())
+                    }
                 }
             }
-            val newest = manifest?.items
-                ?.filter { it.type == com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueMediaType.PHOTO }
-                ?.maxWithOrNull(compareBy({ it.captureStamp() ?: "" }, { it.timecode }, { it.sizeBytes }))
-                ?: return null
-            detail("Full-res photo: downloading ${newest.fileName}…")
-            val response = PlatformHttpClient().get(profile.mediaUrl(newest))
-            val bytes = response.bodyBytes
-            if (!response.isSuccessful || bytes == null || bytes.isEmpty()) return null
-            if (!profile.isTSeries && newest.sizeBytes > 0L && bytes.size.toLong() != newest.sizeBytes) {
-                PlatformLogger.w(TAG, "Full-res photo incomplete: ${bytes.size} of ${newest.sizeBytes} bytes")
-                return null
-            }
-            PlatformLogger.i(TAG, "Full-res photo ${newest.fileName}: ${bytes.size} bytes")
-            finished("Full-res photo downloaded (${bytes.size / 1024} KB).", 1f)
-            dismissJob?.cancel()
-            dismissJob = scope.launch {
-                delay(RESULT_VISIBLE_MS)
-                host.updateDashboard { state -> if (state.transfer.isFinished) state.copy(transfer = GlassesTransferUiState()) else state }
-            }
-            return bytes
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            PlatformLogger.w(TAG, "Full-res photo fetch failed", error)
+            finished("Full-res photo failed: $lastFailure")
             return null
         } finally {
             withContext(NonCancellable) {
-                // No-clear finish packet: the glasses keep every file, including this photo.
-                wifi.release(hotspot, EyevueProtocol.buildFinishTransferPacket())
                 GlassesSessionCoordinator.release(lease)
                 application.idleTimerDisabled = keptAwake
                 IosBackgroundExecution.end(background, "full-res photo ended")
@@ -244,6 +299,7 @@ internal class IosEyevueMediaSync(
     private companion object {
         const val TAG = "IosEyevueSync"
         const val RESULT_VISIBLE_MS = 6_000L
+        const val RETRY_PAUSE_MS = 3_000L
     }
 }
 
