@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import CyanBridgeShared
 import Foundation
 import UIKit
@@ -450,7 +451,7 @@ final class LinkSession: NSObject, ObservableObject {
     private func registerMessage(id: String) -> [String: Any] {
         let commands: [String: Any] = [
             "glasses.photo": [
-                "description": "Capture a still from the YO1PLUS glasses camera and deliver it into the main chat as a viewable image message (the invoke result itself is not rendered as an image). Returns payload {delivered_to_chat, message_id, bytes}; if chat delivery fails, falls back to {format:\"jpeg-base64\", data_base64}. Timeout 35s.",
+                "description": "Capture a still from the YO1PLUS glasses camera and deliver it into the main chat as a viewable image message (the invoke result itself is not rendered as an image). Returns payload {delivered_to_chat, message_id, bytes}; if chat delivery fails, falls back to {format:\"jpeg-base64\", data_base64}. Sharp capture; may take up to ~60s over BLE. Timeout 75s.",
                 "required": [String: Any](),
                 "optional": [String: Any](),
                 "timeout_ms": 35000,
@@ -694,13 +695,16 @@ final class LinkSession: NSObject, ObservableObject {
                 }
                 let jpeg: Data? = await withCheckedContinuation { continuation in
                     var resumed = false
-                    glasses.capturePhoto { data in
+                    // Sharpest still (Detailed/Clearer thumbnail or QCSDK AI
+                    // photo on HeyCyan; high-quality AI photo on Eyevue).
+                    // BLE transfer can take tens of seconds at full size.
+                    glasses.capturePhotoSharp { data in
                         if !resumed {
                             resumed = true
                             continuation.resume(returning: data as Data?)
                         }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 75) {
                         if !resumed {
                             resumed = true
                             continuation.resume(returning: nil)
@@ -711,19 +715,24 @@ final class LinkSession: NSObject, ObservableObject {
                     self.sendResult(id: id, ok: false, error: "photo capture failed or timed out")
                     return
                 }
-                let fitted = Self.fitJpeg(jpeg, maxBytes: 180 * 1024)
+                let enhanced = Self.enhanceForReading(jpeg)
+                let fitted = Self.fitJpeg(enhanced, maxBytes: 1536 * 1024)
+                let dims = UIImage(data: fitted).map {
+                    "\(Int($0.size.width * $0.scale))x\(Int($0.size.height * $0.scale))"
+                } ?? "unknown"
                 // The jpeg-base64 result convention (ESP32 camera.capture)
                 // is not rendered as a viewable image for the agent, so
                 // deliver the frame through the chat image path instead:
                 // it lands in the main chat as an image message. Keep the
                 // base64 payload only as a fallback if delivery fails.
                 if let messageId = await self.sendChat(
-                    message: "Glasses photo (captured via glasses.photo).",
+                    message: "Glasses photo (captured via glasses.photo, \(dims)).",
                     imageJpeg: fitted) {
                     self.sendResult(id: id, ok: true, payload: [
                         "delivered_to_chat": true,
                         "message_id": messageId,
                         "bytes": fitted.count,
+                        "dimensions": dims,
                     ])
                 } else {
                     self.sendResult(id: id, ok: true, payload: [
@@ -773,10 +782,46 @@ final class LinkSession: NSObject, ObservableObject {
         }
     }
 
+    /// Tone-map for reading bright screens/text: pull highlights down,
+    /// add contrast and mild sharpening, re-encode at high quality.
+    /// Clipped-white pixels cannot be recovered, but near-white detail
+    /// (cards/text on a bright phone screen) becomes legible. Falls
+    /// back to the original bytes on any failure.
+    static func enhanceForReading(_ data: Data) -> Data {
+        guard let image = UIImage(data: data),
+              let cg = image.cgImage else { return data }
+        let ci = CIImage(cgImage: cg)
+        let context = CIContext()
+        var out = ci
+        if let f = CIFilter(name: "CIExposureAdjust") {
+            f.setValue(out, forKey: kCIInputImageKey)
+            f.setValue(-0.45, forKey: kCIInputEVKey)
+            out = f.outputImage ?? out
+        }
+        if let f = CIFilter(name: "CIColorControls") {
+            f.setValue(out, forKey: kCIInputImageKey)
+            f.setValue(1.12, forKey: kCIInputContrastKey)
+            f.setValue(1.05, forKey: kCIInputSaturationKey)
+            f.setValue(0.0, forKey: kCIInputBrightnessKey)
+            out = f.outputImage ?? out
+        }
+        if let f = CIFilter(name: "CISharpenLuminance") {
+            f.setValue(out, forKey: kCIInputImageKey)
+            f.setValue(0.5, forKey: kCIInputSharpnessKey)
+            out = f.outputImage ?? out
+        }
+        guard let rendered = context.createCGImage(out, from: out.extent) else {
+            return data
+        }
+        let ui = UIImage(cgImage: rendered, scale: image.scale,
+                         orientation: image.imageOrientation)
+        return ui.jpegData(compressionQuality: 0.92) ?? data
+    }
+
     static func fitJpeg(_ data: Data, maxBytes: Int) -> Data {
         if data.count <= maxBytes { return data }
         guard let image = UIImage(data: data) else { return data }
-        var quality: CGFloat = 0.7
+        var quality: CGFloat = 0.9
         var scale: CGFloat = 1.0
         while quality > 0.2 {
             let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
@@ -1086,7 +1131,8 @@ final class WatchEngine: ObservableObject {
             setStatus("frame capture failed")
             return
         }
-        let fitted = LinkSession.fitJpeg(jpeg, maxBytes: 180 * 1024)
+        // Watch frames stay small/fast; only glasses.photo goes sharp.
+        let fitted = LinkSession.fitJpeg(jpeg, maxBytes: 120 * 1024)
         guard let verdict = await endpointPost(
             path: "/watch/check", body: fitted, contentType: "image/jpeg",
             extraHeaders: ["X-Ember-Object-Memory": objectMemory ? "1" : "0"])

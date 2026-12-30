@@ -73,6 +73,13 @@ interface GlassesDevice {
      */
     suspend fun captureLiveStill(): ByteArray? = null
 
+    /**
+     * The sharpest still the family can deliver, for reading/screens (Muse Gadget glasses.photo).
+     * Slower than [captureLiveStill] is fine; watch/live loops keep using the fast still.
+     * Default: the live still (families whose AI photo is already their best).
+     */
+    suspend fun captureSharpStill(): ByteArray? = captureLiveStill()
+
     fun connect() = connection.reconnect()
 
     fun disconnect() = connection.disconnect()

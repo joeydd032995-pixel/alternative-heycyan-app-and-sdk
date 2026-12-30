@@ -266,6 +266,8 @@ internal class IosTuneBudsGlasses(
     /** Gemini Live's stills belong to Live, so one try each: Live asks again by itself. */
     override suspend fun captureLiveStill(): ByteArray? = takePhoto(attempts = 1).jpeg
 
+    override suspend fun captureSharpStill(): ByteArray? = takePhoto(attempts = 2).jpeg
+
     /** Sets [photoProblem]. */
     private suspend fun takePhoto(attempts: Int = 2, onAccepted: () -> Unit = {}): TuneBudsAiPhoto {
         photoProblem = null

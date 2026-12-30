@@ -7,8 +7,11 @@ import platform.Foundation.NSData
  * Implemented by IosAppController; Swift calls through the registry.
  */
 interface IosMuseGadgetGlasses {
-    /** Capture a glasses still; callback receives JPEG bytes or null. */
+    /** Capture a fast glasses still (watch/live); callback receives JPEG bytes or null. */
     fun capturePhoto(done: (NSData?) -> Unit)
+
+    /** Capture the sharpest still available (reading/screens); may take tens of seconds over BLE. */
+    fun capturePhotoSharp(done: (NSData?) -> Unit)
 
     /** Speak text through the existing TTS path. */
     fun speak(text: String)

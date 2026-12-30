@@ -570,6 +570,27 @@ internal class IosHeyCyanGlasses(
         }
     }
 
+    /**
+     * Sharpest HeyCyan still: Detailed thumbnail, then Clearer (640x480), then QCSDK's
+     * 512x384 AI photo. BLE transfer is slow (Clearer measured 12-23 s), so this is for
+     * deliberate photos (reading/screens), never watch/live loops.
+     */
+    override suspend fun captureSharpStill(): ByteArray? {
+        val bridge = vendor ?: return captureSharpQuestionPhoto()
+        if (GlassesSessionCoordinator.currentSession() != null) return null
+        if (batteryLow) return null
+        if (thumbnailFailures < THUMBNAIL_FAILURES_TO_GIVE_UP) {
+            for (quality in listOf(ImageThumbnailQuality.DETAILED, ImageThumbnailQuality.CLEARER)) {
+                captureQuestionThumbnail(bridge, quality)?.let {
+                    thumbnailFailures = 0
+                    return it
+                }
+                thumbnailFailures++
+            }
+        }
+        return captureSharpQuestionPhoto()
+    }
+
     /** The AI-speak modes, the release of the glasses' AI mode around an answer and SMART question photos. */
     override val assistantHooks: AssistantGlassesHooks
         get() = vendor?.let {

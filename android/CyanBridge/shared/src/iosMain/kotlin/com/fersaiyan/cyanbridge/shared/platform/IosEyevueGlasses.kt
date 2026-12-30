@@ -253,6 +253,9 @@ internal class IosEyevueGlasses(
     /** Gemini Live's stills belong to Live, so one try each: Live asks again by itself. */
     override suspend fun captureLiveStill(): ByteArray? = takePhoto(attempts = 1)?.jpeg
 
+    /** Eyevue's AI photo already requests the high-quality param; sharp = retry for a whole frame. */
+    override suspend fun captureSharpStill(): ByteArray? = takePhoto(attempts = 2)?.jpeg
+
     private suspend fun captureQuestionPhoto(): ByteArray? = takePhoto()?.jpeg
 
     /** Null while the camera belongs to the Wi-Fi mode. Sets [photoProblem]. */
