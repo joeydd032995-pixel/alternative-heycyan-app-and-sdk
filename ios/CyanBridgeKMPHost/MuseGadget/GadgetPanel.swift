@@ -64,6 +64,11 @@ struct MuseGadgetOverlay: View {
                         Text(session.keepAliveActive ? "Keep-alive active: session survives pocket/lock"
                              : "Keep-alive off")
                             .font(.caption)
+                        // Screenshot this block + log below if the session
+                        // dies in the background; it names the killer.
+                        Text(session.diagnostics)
+                            .font(.caption2.monospaced())
+                            .textSelection(.enabled)
 
                         HStack {
                             TextField("Ask Ember…", text: $chatField)
@@ -147,7 +152,7 @@ struct MuseGadgetOverlay: View {
                              : "Endpoint token saved")
                             .font(.caption)
 
-                        ForEach(Array((pairing.log + session.log).suffix(14).enumerated()), id: \.offset) { _, line in
+                        ForEach(Array((pairing.log + session.log).suffix(20).enumerated()), id: \.offset) { _, line in
                             Text(line).font(.caption2.monospaced()).lineLimit(2)
                         }
                     }

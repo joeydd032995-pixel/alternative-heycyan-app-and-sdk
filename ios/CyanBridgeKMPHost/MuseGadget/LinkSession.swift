@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import CyanBridgeShared
 import Foundation
+import Network
 import UIKit
 
 /// Steady-state Muse Gadget session: fetch_vms -> WSS -> Noise XX ->
@@ -14,8 +15,20 @@ import UIKit
 /// loop, and invokes survive backgrounding / pocket / lock screen.
 /// Connect intent persists across launches and auto-resumes; returning
 /// to foreground after a long suspension forces a fresh socket instead
-/// of trusting a half-open one. iOS can still kill the app under memory
+/// instead of trusting a half-open one. iOS can still kill the app under memory
 /// pressure or if Joey force-quits it; nothing here can prevent that.
+///
+/// Dec 30 root cause: every glasses.speak ended with the Kotlin speech
+/// path calling releaseAudioSession() -> setActive(false) + category
+/// Ambient, which silently disqualifies the silent player from the
+/// `audio` background mode. Nothing restarted it, so iOS suspended the
+/// app minutes after each speak (locked speak 00:03 worked, offline by
+/// 00:09; same 04:22 -> 04:26). A 5s watchdog now reasserts the
+/// keep-alive whenever category/player/session drift, route-change /
+/// interruption / media-reset observers reassert immediately, ping
+/// pongs + inbound traffic feed a staleness check, NWPathMonitor
+/// shortens reconnects after network/hotspot switches, and the log
+/// tail persists across launches so a kill leaves evidence.
 final class LinkSession: NSObject, ObservableObject {
     static let shared = LinkSession()
 
@@ -39,6 +52,8 @@ final class LinkSession: NSObject, ObservableObject {
         }
     }
     @Published var keepAliveActive = false
+    /// Screenshot-able one-block health summary, refreshed by watchdog.
+    @Published var diagnostics = "diagnostics pending"
 
     private var task: URLSessionWebSocketTask?
     private var noise: NoiseXX?
@@ -55,6 +70,16 @@ final class LinkSession: NSObject, ObservableObject {
     private var backgroundedAt: Date?
     private var registeredAt: Date?
     private var pingTimer: Timer?
+    private var watchdogTimer: Timer?
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature = ""
+    private var wakeReconnect = false
+    private var lastInboundAt: Date?
+    private var lastPongAt: Date?
+    private var lastOutcome = "none"
+    private var reconnectCount = 0
+    private var keepAliveRestarts = 0
+    private var lastKeepAliveRepair: Date?
     private let sendLock = NSLock()
 
     private struct StreamWaiter {
@@ -73,6 +98,10 @@ final class LinkSession: NSObject, ObservableObject {
             let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
             self.log.append("\(stamp) \(line)")
             if self.log.count > 80 { self.log.removeFirst(self.log.count - 80) }
+            // Persist tail so an iOS kill / force-quit leaves evidence
+            // Joey can screenshot after relaunch.
+            UserDefaults.standard.set(Array(self.log.suffix(40)),
+                                      forKey: "museGadgetLogTail")
             NSLog("MuseGadgetSession %@", line)
         }
     }
@@ -86,6 +115,17 @@ final class LinkSession: NSObject, ObservableObject {
                            name: UIApplication.willEnterForegroundNotification, object: nil)
         center.addObserver(self, selector: #selector(audioInterrupted(_:)),
                            name: AVAudioSession.interruptionNotification, object: nil)
+        center.addObserver(self, selector: #selector(audioRouteChanged(_:)),
+                           name: AVAudioSession.routeChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(mediaServicesReset),
+                           name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+        center.addObserver(self, selector: #selector(powerStateChanged),
+                           name: .NSProcessInfoPowerStateDidChange, object: nil)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        if let tail = UserDefaults.standard.stringArray(forKey: "museGadgetLogTail"),
+           !tail.isEmpty {
+            log = ["--- previous run tail ---"] + tail
+        }
     }
 
     /// Called from the app delegate at every launch (including BLE /
@@ -134,13 +174,40 @@ final class LinkSession: NSObject, ObservableObject {
         guard wantConnected, backgroundPersistence,
               let info = notification.userInfo,
               let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-              AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-        let options = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
-            .map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
-        if options.contains(.shouldResume) {
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            note("audio interruption began (call/Siri/other app)")
+        case .ended:
+            // Resume unconditionally: shouldResume is advice for media
+            // apps; our session must come back or iOS suspends us.
             note("audio interruption ended; resuming keep-alive")
             startKeepAlive()
+        @unknown default:
+            break
         }
+    }
+
+    @objc private func audioRouteChanged(_ notification: Notification) {
+        guard wantConnected, backgroundPersistence else { return }
+        // Glasses/AirPods connect-disconnect can pause the player or
+        // flip the category; reassert (watchdog is the backstop).
+        note("audio route changed; reasserting keep-alive")
+        startKeepAlive()
+    }
+
+    @objc private func mediaServicesReset() {
+        guard wantConnected, backgroundPersistence else { return }
+        note("media services reset; rebuilding keep-alive player")
+        DispatchQueue.main.async { [weak self] in
+            self?.silentPlayer = nil
+            self?.startKeepAlive()
+        }
+    }
+
+    @objc private func powerStateChanged() {
+        note("low power mode \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "ON" : "off")")
+        refreshDiagnostics()
     }
 
     private func endBackgroundTask() {
@@ -158,13 +225,22 @@ final class LinkSession: NSObject, ObservableObject {
             // Don't stomp a live playAndRecord session (Live mic path);
             // that category already qualifies for background audio.
             if audio.category != .playAndRecord {
-                try? audio.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                do {
+                    try audio.setCategory(.playback, mode: .default,
+                                          options: [.mixWithOthers])
+                } catch {
+                    self.note("keep-alive setCategory failed: \(error.localizedDescription)")
+                }
             }
-            try? audio.setActive(true)
+            do {
+                try audio.setActive(true)
+            } catch {
+                self.note("keep-alive setActive failed: \(error.localizedDescription)")
+            }
             if self.silentPlayer == nil {
                 self.silentPlayer = try? AVAudioPlayer(data: Self.silentWav())
                 self.silentPlayer?.numberOfLoops = -1
-                self.silentPlayer?.volume = 0
+                self.silentPlayer?.volume = 0.05
                 self.silentPlayer?.prepareToPlay()
             }
             if self.silentPlayer?.isPlaying != true {
@@ -190,7 +266,10 @@ final class LinkSession: NSObject, ObservableObject {
         }
     }
 
-    /// 1s of 8kHz mono 16-bit silence, generated so no asset is needed.
+    /// 1s of 8kHz mono 16-bit near-silence (20Hz at -50dB: real samples
+    /// rendering, inaudible on phone/glasses speakers), generated so no
+    /// asset is needed. All-zero samples + volume 0 risk iOS treating
+    /// the player as not actually playing audio.
     private static func silentWav() -> Data {
         let sampleRate = 8000
         let dataBytes = sampleRate * 2
@@ -209,7 +288,11 @@ final class LinkSession: NSObject, ObservableObject {
         append32(UInt32(sampleRate)); append32(UInt32(sampleRate * 2))
         append16(2); append16(16)
         append("data"); append32(UInt32(dataBytes))
-        wav.append(Data(count: dataBytes))
+        for i in 0..<sampleRate {
+            let sample = Int16(100.0 * sin(2.0 * Double.pi * 20.0
+                                           * Double(i) / Double(sampleRate)))
+            append16(UInt16(bitPattern: sample))
+        }
         return wav
     }
 
@@ -220,6 +303,8 @@ final class LinkSession: NSObject, ObservableObject {
         UserDefaults.standard.set(true, forKey: "museGadgetWantConnected")
         failures = 0
         if backgroundPersistence { startKeepAlive() }
+        startWatchdog()
+        startPathMonitor()
         guard !runLoopActive else { return }
         runLoopActive = true
         Task { await runLoop() }
@@ -228,6 +313,9 @@ final class LinkSession: NSObject, ObservableObject {
     func disconnect() {
         wantConnected = false
         UserDefaults.standard.set(false, forKey: "museGadgetWantConnected")
+        stopWatchdog()
+        pathMonitor?.cancel()
+        pathMonitor = nil
         stopKeepAlive()
         endBackgroundTask()
         teardown(reason: "user disconnect")
@@ -252,15 +340,25 @@ final class LinkSession: NSObject, ObservableObject {
                 note("unpaired by Muse; pairing deleted")
                 break
             }
-            var delay = min(2.0 * pow(2.0, Double(failures)), 60)
+            var delay = min(2.0 * pow(2.0, Double(failures)), 30)
             if outcome == "auth" || outcome == "forbidden" { delay = max(delay, 15) }
             if let registeredAt, Date().timeIntervalSince(registeredAt) >= 30 {
                 failures = 0
                 if outcome == "closed" { delay = 1 }
             }
             failures += 1
+            reconnectCount += 1
+            lastOutcome = outcome
             note("reconnect in \(Int(delay))s (\(outcome))")
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            // Interruptible: NWPathMonitor sets wakeReconnect when the
+            // network comes back (e.g. leaving the glasses hotspot), so
+            // we don't sit out the full backoff on a dead path.
+            wakeReconnect = false
+            var waited = 0.0
+            while waited < delay, wantConnected, !wakeReconnect {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                waited += 0.5
+            }
         }
     }
 
@@ -371,6 +469,7 @@ final class LinkSession: NSObject, ObservableObject {
                 let message = try await ws.receive()
                 switch message {
                 case .data(let data):
+                    lastInboundAt = Date()
                     guard let plain = noise.decryptTransport(data) else {
                         note("transport decrypt failed")
                         return "closed"
@@ -417,10 +516,141 @@ final class LinkSession: NSObject, ObservableObject {
                     if let error {
                         self?.note("ping failed \(error.localizedDescription)")
                         self?.task?.cancel(with: .goingAway, reason: nil)
+                    } else {
+                        self?.lastPongAt = Date()
                     }
                 }
             }
         }
+    }
+
+    // MARK: - Watchdog / self-heal / diagnostics
+
+    private func startWatchdog() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.watchdogTimer == nil else { return }
+            let timer = Timer.scheduledTimer(withTimeInterval: 5,
+                                             repeats: true) { [weak self] _ in
+                self?.watchdogTick()
+            }
+            timer.tolerance = 1
+            self.watchdogTimer = timer
+        }
+    }
+
+    private func stopWatchdog() {
+        DispatchQueue.main.async { [weak self] in
+            self?.watchdogTimer?.invalidate()
+            self?.watchdogTimer = nil
+        }
+    }
+
+    /// Runs only while the process lives; its job is to catch drift
+    /// (Ambient category after TTS, paused player, stale socket)
+    /// before iOS suspends us, not to resurrect a killed app.
+    private func watchdogTick() {
+        guard wantConnected else { return }
+        if backgroundPersistence {
+            let audio = AVAudioSession.sharedInstance()
+            let categoryOK = audio.category == .playback
+                || audio.category == .playAndRecord
+            let playing = silentPlayer?.isPlaying == true
+            if !categoryOK || !playing {
+                keepAliveRestarts += 1
+                lastKeepAliveRepair = Date()
+                note("keep-alive drift (category=\(audio.category.rawValue) "
+                     + "playing=\(playing)); repairing #\(keepAliveRestarts)")
+                startKeepAlive()
+            }
+        }
+        // Half-open socket: registered but no pong/inbound for 75s.
+        if registered, task != nil {
+            let lastHeard = [lastPongAt, lastInboundAt, registeredAt]
+                .compactMap { $0 }.max()
+            if let lastHeard, Date().timeIntervalSince(lastHeard) > 75 {
+                note("socket stale \(Int(Date().timeIntervalSince(lastHeard)))s; forcing reconnect")
+                failures = 0
+                task?.cancel(with: .goingAway, reason: nil)
+            }
+        }
+        refreshDiagnostics()
+    }
+
+    func scheduleKeepAliveReassert() {
+        for delay in [2.0, 5.0, 10.0, 20.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.wantConnected,
+                      self.backgroundPersistence else { return }
+                self.startKeepAlive()
+            }
+        }
+    }
+
+    private func startPathMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let interfaces = path.availableInterfaces
+                .map { "\($0.type)" }.joined(separator: ",")
+            let signature = "\(path.status)|\(interfaces)"
+            guard signature != self.lastPathSignature else { return }
+            let first = self.lastPathSignature.isEmpty
+            self.lastPathSignature = signature
+            guard !first, self.wantConnected else { return }
+            self.note("network path changed: \(signature)")
+            if path.status == .satisfied {
+                self.wakeReconnect = true
+                if self.backgroundPersistence { self.startKeepAlive() }
+                // Probe the socket now instead of waiting for ping timer.
+                self.task?.sendPing { [weak self] error in
+                    if error != nil {
+                        self?.note("ping after path change failed; reconnecting")
+                        self?.task?.cancel(with: .goingAway, reason: nil)
+                    } else {
+                        self?.lastPongAt = Date()
+                    }
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "muse-gadget-path"))
+    }
+
+    private func refreshDiagnostics() {
+        let audio = AVAudioSession.sharedInstance()
+        func ago(_ date: Date?) -> String {
+            guard let date else { return "never" }
+            return "\(Int(Date().timeIntervalSince(date)))s ago"
+        }
+        let battery = UIDevice.current.batteryLevel
+        let thermal: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: thermal = "nominal"
+        case .fair: thermal = "fair"
+        case .serious: thermal = "serious"
+        case .critical: thermal = "critical"
+        @unknown default: thermal = "?"
+        }
+        let state: String
+        switch UIApplication.shared.applicationState {
+        case .active: state = "active"
+        case .inactive: state = "inactive"
+        case .background: state = "background"
+        @unknown default: state = "?"
+        }
+        diagnostics =
+            "session=\(registered ? "registered" : connected ? "connecting" : "off")"
+            + " app=\(state)"
+            + " keepAlive=\(keepAliveActive ? "on" : "OFF")"
+            + " category=\(audio.category.rawValue)"
+            + " playing=\(silentPlayer?.isPlaying == true)"
+            + " repairs=\(keepAliveRestarts) (last \(ago(lastKeepAliveRepair)))"
+            + " pong=\(ago(lastPongAt)) inbound=\(ago(lastInboundAt))"
+            + " reconnects=\(reconnectCount) lastOutcome=\(lastOutcome)"
+            + " lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled)"
+            + " thermal=\(thermal)"
+            + " battery=\(battery < 0 ? "?" : "\(Int(battery * 100))%")"
     }
 
     private func allocateStream() -> Int64 {
@@ -684,10 +914,14 @@ final class LinkSession: NSObject, ObservableObject {
                     return
                 }
                 IosMuseGadgetRegistry.shared.glasses?.speak(text: text)
+                // Speech path releases the audio session to Ambient when
+                // done; reassert keep-alive after it (watchdog backstop).
+                self.scheduleKeepAliveReassert()
                 self.sendResult(id: id, ok: true, payload: ["spoken": true])
             case "glasses.status":
                 let status = IosMuseGadgetRegistry.shared.glasses?.status() ?? "glasses bridge unavailable"
-                self.sendResult(id: id, ok: true, payload: ["status": status])
+                self.sendResult(id: id, ok: true, payload: [
+                    "status": status + " | " + self.diagnostics])
             case "glasses.photo":
                 guard let glasses = IosMuseGadgetRegistry.shared.glasses else {
                     self.sendResult(id: id, ok: false, error: "glasses bridge unavailable")
