@@ -56,6 +56,11 @@ struct MuseGadgetOverlay: View {
 
                         Toggle("Use SDK route (off = endpoint fallback)", isOn: $session.useSdkRoute)
                             .font(.caption)
+                        Toggle("Background persistence (silent audio)", isOn: $session.backgroundPersistence)
+                            .font(.caption)
+                        Text(session.keepAliveActive ? "Keep-alive active: session survives pocket/lock"
+                             : "Keep-alive off")
+                            .font(.caption)
 
                         HStack {
                             TextField("Ask Ember…", text: $chatField)

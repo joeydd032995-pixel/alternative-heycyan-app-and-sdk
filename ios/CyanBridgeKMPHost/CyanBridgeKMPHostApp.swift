@@ -70,6 +70,9 @@ final class CyanBridgeAppDelegate: NSObject, UIApplicationDelegate {
         if launchOptions?[.bluetoothCentrals] != nil || application.applicationState == .background {
             IosAppHostKt.restoreGlassesAfterRelaunch()
         }
+        // Muse Gadget session: if Joey left it connected, restore it on
+        // any relaunch (foreground, BLE, or background) without a panel visit.
+        LinkSession.shared.restoreIfNeeded()
         return true
     }
 

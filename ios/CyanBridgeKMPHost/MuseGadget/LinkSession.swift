@@ -1,3 +1,4 @@
+import AVFoundation
 import CyanBridgeShared
 import Foundation
 import UIKit
@@ -5,6 +6,15 @@ import UIKit
 /// Steady-state Muse Gadget session: fetch_vms -> WSS -> Noise XX ->
 /// control stream -> link.register -> invokes + chat/subscribe/TTS.
 /// On-demand connect with backoff; endpoint route remains the fallback.
+///
+/// Background persistence (Joey, Dec 29): while the session is wanted, a
+/// silent looping audio player holds the process under the declared
+/// `audio` background mode, so the WSS session, ping timer, reconnect
+/// loop, and invokes survive backgrounding / pocket / lock screen.
+/// Connect intent persists across launches and auto-resumes; returning
+/// to foreground after a long suspension forces a fresh socket instead
+/// of trusting a half-open one. iOS can still kill the app under memory
+/// pressure or if Joey force-quits it; nothing here can prevent that.
 final class LinkSession: NSObject, ObservableObject {
     static let shared = LinkSession()
 
@@ -14,6 +24,20 @@ final class LinkSession: NSObject, ObservableObject {
     @Published var useSdkRoute = UserDefaults.standard.bool(forKey: "museGadgetUseSdk") {
         didSet { UserDefaults.standard.set(useSdkRoute, forKey: "museGadgetUseSdk") }
     }
+    /// Silent-audio keep-alive while connected. Default on; Joey can
+    /// turn it off in the panel to trade background reach for battery.
+    @Published var backgroundPersistence: Bool =
+        UserDefaults.standard.object(forKey: "museGadgetBackgroundPersistence") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(backgroundPersistence, forKey: "museGadgetBackgroundPersistence")
+            if backgroundPersistence {
+                if wantConnected { startKeepAlive() }
+            } else {
+                stopKeepAlive()
+            }
+        }
+    }
+    @Published var keepAliveActive = false
 
     private var task: URLSessionWebSocketTask?
     private var noise: NoiseXX?
@@ -23,7 +47,11 @@ final class LinkSession: NSObject, ObservableObject {
     private var registerId = ""
     private var controlBuffer = Data()
     private var wantConnected = false
+    private var runLoopActive = false
     private var failures = 0
+    private var silentPlayer: AVAudioPlayer?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundedAt: Date?
     private var registeredAt: Date?
     private var pingTimer: Timer?
     private let sendLock = NSLock()
@@ -48,26 +76,178 @@ final class LinkSession: NSObject, ObservableObject {
         }
     }
 
+    private override init() {
+        super.init()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(appDidEnterBackground),
+                           name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(appWillEnterForeground),
+                           name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(audioInterrupted(_:)),
+                           name: AVAudioSession.interruptionNotification, object: nil)
+    }
+
+    /// Called from the app delegate at every launch (including BLE /
+    /// background relaunches): if Joey left the session connected and
+    /// pairing still exists, bring it back without a panel visit.
+    func restoreIfNeeded() {
+        guard UserDefaults.standard.bool(forKey: "museGadgetWantConnected"),
+              GadgetStore.pairing != nil, !runLoopActive else { return }
+        note("restoring session from last launch")
+        connect()
+    }
+
+    @objc private func appDidEnterBackground() {
+        backgroundedAt = Date()
+        guard wantConnected else { return }
+        // Bridge assertion while the silent player takes over; the
+        // audio background mode is what actually holds the process.
+        if backgroundTask == .invalid {
+            backgroundTask = UIApplication.shared.beginBackgroundTask(
+                withName: "muse-gadget-session") { [weak self] in
+                self?.endBackgroundTask()
+            }
+        }
+        if backgroundPersistence { startKeepAlive() }
+        note("backgrounded; session persistence \(backgroundPersistence ? "on" : "off")")
+    }
+
+    @objc private func appWillEnterForeground() {
+        endBackgroundTask()
+        let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundedAt = nil
+        guard wantConnected else { return }
+        if !runLoopActive {
+            note("foreground: restarting session loop")
+            connect()
+        } else if away > 45, task != nil {
+            // A socket that sat suspended this long is often half-open:
+            // receive never errors, pings never land. Force a fresh one.
+            note("foreground after \(Int(away))s away; forcing reconnect")
+            failures = 0
+            task?.cancel(with: .goingAway, reason: nil)
+        }
+    }
+
+    @objc private func audioInterrupted(_ notification: Notification) {
+        guard wantConnected, backgroundPersistence,
+              let info = notification.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+        let options = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
+            .map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
+        if options.contains(.shouldResume) {
+            note("audio interruption ended; resuming keep-alive")
+            startKeepAlive()
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    // MARK: - Silent-audio keep-alive
+
+    private func startKeepAlive() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.wantConnected, self.backgroundPersistence else { return }
+            let audio = AVAudioSession.sharedInstance()
+            // Don't stomp a live playAndRecord session (Live mic path);
+            // that category already qualifies for background audio.
+            if audio.category != .playAndRecord {
+                try? audio.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
+            try? audio.setActive(true)
+            if self.silentPlayer == nil {
+                self.silentPlayer = try? AVAudioPlayer(data: Self.silentWav())
+                self.silentPlayer?.numberOfLoops = -1
+                self.silentPlayer?.volume = 0
+                self.silentPlayer?.prepareToPlay()
+            }
+            if self.silentPlayer?.isPlaying != true {
+                self.silentPlayer?.play()
+            }
+            let active = self.silentPlayer?.isPlaying == true
+            if active != self.keepAliveActive {
+                self.keepAliveActive = active
+                self.note("background keep-alive \(active ? "active" : "FAILED to start")")
+            }
+        }
+    }
+
+    private func stopKeepAlive() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.silentPlayer?.stop()
+            self.silentPlayer = nil
+            if self.keepAliveActive {
+                self.keepAliveActive = false
+                self.note("background keep-alive stopped")
+            }
+        }
+    }
+
+    /// 1s of 8kHz mono 16-bit silence, generated so no asset is needed.
+    private static func silentWav() -> Data {
+        let sampleRate = 8000
+        let dataBytes = sampleRate * 2
+        var wav = Data()
+        func append(_ string: String) { wav.append(Data(string.utf8)) }
+        func append32(_ value: UInt32) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        func append16(_ value: UInt16) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        append("RIFF"); append32(UInt32(36 + dataBytes)); append("WAVE")
+        append("fmt "); append32(16); append16(1); append16(1)
+        append32(UInt32(sampleRate)); append32(UInt32(sampleRate * 2))
+        append16(2); append16(16)
+        append("data"); append32(UInt32(dataBytes))
+        wav.append(Data(count: dataBytes))
+        return wav
+    }
+
     // MARK: - Lifecycle
 
     func connect() {
         wantConnected = true
+        UserDefaults.standard.set(true, forKey: "museGadgetWantConnected")
         failures = 0
+        if backgroundPersistence { startKeepAlive() }
+        guard !runLoopActive else { return }
+        runLoopActive = true
         Task { await runLoop() }
     }
 
     func disconnect() {
         wantConnected = false
+        UserDefaults.standard.set(false, forKey: "museGadgetWantConnected")
+        stopKeepAlive()
+        endBackgroundTask()
         teardown(reason: "user disconnect")
     }
 
     private func runLoop() async {
+        defer {
+            runLoopActive = false
+            // Disconnect->connect race: if intent flipped back on while
+            // this loop was exiting, start a fresh loop instead of
+            // leaving the session wanted-but-dead.
+            if wantConnected { connect() }
+        }
         while wantConnected {
             let outcome = await connectOnce()
             teardown(reason: outcome)
             guard wantConnected else { break }
             if outcome == "unpaired" {
                 wantConnected = false
+                UserDefaults.standard.set(false, forKey: "museGadgetWantConnected")
+                stopKeepAlive()
                 note("unpaired by Muse; pairing deleted")
                 break
             }
@@ -462,7 +642,7 @@ final class LinkSession: NSObject, ObservableObject {
                 "guide": "# YO1PLUS glasses (CyanBridge fork)\n\nJoey's smart glasses bridged through an iPhone. "
                     + "glasses.photo captures a still and posts it into the main chat as a viewable image message; read it there, the invoke result carries only delivery metadata (base64 fallback only if delivery fails). "
                     + "glasses.speak speaks text aloud. glasses.status reports connection/battery. "
-                    + "Session is on-demand: invokes land while the phone app is awake.",
+                    + "Session persists in the background (silent-audio keep-alive) while connected in the app; invokes land with the phone pocketed or locked unless iOS killed the app or Joey force-quit it.",
             ])
             return
         }
