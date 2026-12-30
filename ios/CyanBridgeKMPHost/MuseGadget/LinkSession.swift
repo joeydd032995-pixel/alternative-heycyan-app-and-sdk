@@ -466,6 +466,28 @@ final class LinkSession: NSObject, ObservableObject {
                 "required": [String: Any](),
                 "optional": [String: Any](),
             ],
+            "glasses.watch_start": [
+                "description": "Start watch triggers: periodic glasses frames checked against Joey's saved triggers; spoken alert on match, repeat alerts deduped. Optional params target (string, registers 'watch for target'), interval_seconds (15-300, default 30), max_minutes (default 120, auto-stop), object_memory (bool, default on: frames also update tracked-object last-seen). Only runs while session connected. Returns {summary, status}.",
+                "required": [String: Any](),
+                "optional": [
+                    "target": ["type": "string", "description": "What to watch for."],
+                    "interval_seconds": ["type": "number", "description": "Frame cadence."],
+                    "max_minutes": ["type": "number", "description": "Auto-stop limit."],
+                    "object_memory": ["type": "boolean", "description": "Update object last-seen."],
+                ],
+                "timeout_ms": 30000,
+            ],
+            "glasses.watch_stop": [
+                "description": "Stop the watch loop. Returns {status}.",
+                "required": [String: Any](),
+                "optional": [String: Any](),
+            ],
+            "glasses.watch_status": [
+                "description": "Watch loop state plus saved triggers and tracked objects with last-seen. Returns {status, triggers, objects}.",
+                "required": [String: Any](),
+                "optional": [String: Any](),
+                "timeout_ms": 30000,
+            ],
             "device.guide": [
                 "description": "Guide to this device: YO1PLUS glasses via CyanBridge fork on iPhone.",
                 "required": [String: Any](),
@@ -642,7 +664,8 @@ final class LinkSession: NSObject, ObservableObject {
                 "guide": "# YO1PLUS glasses (CyanBridge fork)\n\nJoey's smart glasses bridged through an iPhone. "
                     + "glasses.photo captures a still and posts it into the main chat as a viewable image message; read it there, the invoke result carries only delivery metadata (base64 fallback only if delivery fails). "
                     + "glasses.speak speaks text aloud. glasses.status reports connection/battery. "
-                    + "Session persists in the background (silent-audio keep-alive) while connected in the app; invokes land with the phone pocketed or locked unless iOS killed the app or Joey force-quit it.",
+                    + "Session persists in the background (silent-audio keep-alive) while connected in the app; invokes land with the phone pocketed or locked unless iOS killed the app or Joey force-quit it. "
+                    + "glasses.watch_start/stop/status run watch triggers + object memory: periodic frames checked server-side against Joey's triggers, spoken alert on match, frames discarded, auto-stop at max_minutes. Object locations live server-side; glasses.watch_status returns triggers and last-seen objects.",
             ])
             return
         }
@@ -709,6 +732,32 @@ final class LinkSession: NSObject, ObservableObject {
                         "data_base64": fitted.base64EncodedString(),
                     ])
                 }
+            case "glasses.watch_start":
+                let summary = await WatchEngine.shared.start(
+                    target: params["target"] as? String,
+                    interval: (params["interval_seconds"] as? NSNumber)?.doubleValue,
+                    maxMinutes: (params["max_minutes"] as? NSNumber)?.doubleValue,
+                    objectMemory: params["object_memory"] as? Bool)
+                self.sendResult(id: id, ok: true, payload: [
+                    "summary": summary,
+                    "status": WatchEngine.shared.status(),
+                ])
+            case "glasses.watch_stop":
+                WatchEngine.shared.stop()
+                self.sendResult(id: id, ok: true, payload: [
+                    "status": WatchEngine.shared.status(),
+                ])
+            case "glasses.watch_status":
+                var payload: [String: Any] = ["status": WatchEngine.shared.status()]
+                if let state = await WatchEngine.shared.endpointState() {
+                    payload["triggers"] = state["triggers"] ?? []
+                    payload["objects"] = state["objects"] ?? []
+                } else {
+                    payload["triggers"] = []
+                    payload["objects"] = []
+                    payload["endpoint"] = "unreachable or token not saved"
+                }
+                self.sendResult(id: id, ok: true, payload: payload)
             default:
                 self.sendResult(id: id, ok: false, error: "unsupported command: \(command)")
             }
@@ -897,5 +946,225 @@ final class LinkSession: NSObject, ObservableObject {
             return nil
         }
         return data
+    }
+}
+
+// MARK: - Watch triggers + object memory (Joey, Dec 29)
+//
+// Periodic glasses frames while Joey has a watch running: each frame is
+// POSTed to the Ember endpoint /watch/check, which checks Joey's saved
+// triggers (and, when object memory is on, updates tracked-object
+// last-seen) and returns a JSON verdict. Frames are checked and
+// discarded server-side; nothing records continuously. The loop only
+// runs while started here (panel or glasses.watch_start invoke), only
+// while the gadget session is connected, and auto-stops at maxMinutes.
+// Alerts are spoken through the glasses and noted into the main chat;
+// the endpoint dedupes repeat alerts for 5 minutes.
+final class WatchEngine: ObservableObject {
+    static let shared = WatchEngine()
+
+    @Published var running = false
+    @Published var statusLine = "Watch off"
+    @Published var checks = 0
+    @Published var alerts = 0
+    @Published var objectMemory: Bool =
+        UserDefaults.standard.object(forKey: "museGadgetObjectMemory") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(objectMemory, forKey: "museGadgetObjectMemory") }
+    }
+
+    private var loop: Task<Void, Never>?
+    private var startedAt: Date?
+    private var intervalSeconds: Double = 30
+    private var maxMinutes: Double = 120
+    private var lastAlertAt: Date?
+    private var consecutiveFailures = 0
+
+    private init() {}
+
+    private func setStatus(_ line: String) {
+        DispatchQueue.main.async { self.statusLine = line }
+        LinkSession.shared.note("watch: \(line)")
+    }
+
+    /// Start watching. With a target, first registers it as a trigger on
+    /// the endpoint ("watch for X"); without one, checks existing
+    /// triggers / object sightings only. Returns a spoken-style summary.
+    func start(target: String?, interval: Double?, maxMinutes: Double?,
+               objectMemory: Bool?) async -> String {
+        if let objectMemory { self.objectMemory = objectMemory }
+        intervalSeconds = min(max(interval ?? 30, 15), 300)
+        self.maxMinutes = min(max(maxMinutes ?? 120, 1), 720)
+        guard GadgetStore.endpointToken != nil else {
+            return "Watch needs the endpoint token saved in the gadget panel first."
+        }
+        var summary = "Watch on. Checking every \(Int(intervalSeconds)) seconds"
+        if let target, !target.trimmingCharacters(in: .whitespaces).isEmpty {
+            if let reply = await endpointChat("watch for \(target)") {
+                summary = reply
+            } else {
+                return "Could not reach the Ember endpoint to set that watch."
+            }
+        }
+        if loop != nil { return summary + " (already running)" }
+        startedAt = Date()
+        checks = 0
+        alerts = 0
+        consecutiveFailures = 0
+        DispatchQueue.main.async { self.running = true }
+        setStatus("on, every \(Int(intervalSeconds))s, max \(Int(self.maxMinutes)) min")
+        loop = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                if let started = self.startedAt,
+                   Date().timeIntervalSince(started) > self.maxMinutes * 60 {
+                    self.stop(reason: "time limit reached")
+                    IosMuseGadgetRegistry.shared.glasses?.speak(
+                        text: "Watch stopped, time limit reached.")
+                    return
+                }
+                if LinkSession.shared.connected {
+                    await self.checkOnce()
+                } else {
+                    self.setStatus("paused, session disconnected")
+                }
+                try? await Task.sleep(
+                    nanoseconds: UInt64(self.intervalSeconds * 1_000_000_000))
+            }
+        }
+        return summary
+    }
+
+    func stop(reason: String = "stopped") {
+        loop?.cancel()
+        loop = nil
+        startedAt = nil
+        DispatchQueue.main.async { self.running = false }
+        setStatus("off (\(reason))")
+    }
+
+    func status() -> String {
+        if loop == nil { return "Watch off. \(statusLine)" }
+        let mins = startedAt.map { Int(Date().timeIntervalSince($0) / 60) } ?? 0
+        return "Watch on for \(mins) min, every \(Int(intervalSeconds))s, "
+            + "\(checks) checks, \(alerts) alerts, object memory "
+            + (objectMemory ? "on." : "off.")
+    }
+
+    private func checkOnce() async {
+        guard let glasses = IosMuseGadgetRegistry.shared.glasses else {
+            setStatus("glasses bridge unavailable")
+            return
+        }
+        let jpeg: Data? = await withCheckedContinuation { continuation in
+            var resumed = false
+            glasses.capturePhoto { data in
+                if !resumed {
+                    resumed = true
+                    continuation.resume(returning: data as Data?)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                if !resumed {
+                    resumed = true
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+        guard let jpeg else {
+            setStatus("frame capture failed")
+            return
+        }
+        let fitted = LinkSession.fitJpeg(jpeg, maxBytes: 180 * 1024)
+        guard let verdict = await endpointPost(
+            path: "/watch/check", body: fitted, contentType: "image/jpeg",
+            extraHeaders: ["X-Ember-Object-Memory": objectMemory ? "1" : "0"])
+        else {
+            consecutiveFailures += 1
+            setStatus("endpoint unreachable (\(consecutiveFailures) in a row)")
+            if consecutiveFailures >= 10 {
+                stop(reason: "endpoint unreachable")
+                glasses.speak(text: "Watch stopped. I could not reach Ember.")
+            }
+            return
+        }
+        consecutiveFailures = 0
+        DispatchQueue.main.async { self.checks += 1 }
+        if verdict["idle"] as? Bool == true {
+            setStatus("idle: no triggers set and no tracked objects")
+            return
+        }
+        let sightings = (verdict["sightings"] as? [String]) ?? []
+        if !sightings.isEmpty {
+            setStatus("sighting saved: \(sightings.joined(separator: ", "))")
+        }
+        guard verdict["alert"] as? Bool == true,
+              let text = verdict["text"] as? String, !text.isEmpty else {
+            if sightings.isEmpty { setStatus("checked, no match") }
+            return
+        }
+        // Client-side cooldown on top of the endpoint's dedupe.
+        if let last = lastAlertAt, Date().timeIntervalSince(last) < 120 { return }
+        lastAlertAt = Date()
+        DispatchQueue.main.async { self.alerts += 1 }
+        setStatus("ALERT: \(text)")
+        glasses.speak(text: "Alert. \(text)")
+        _ = await LinkSession.shared.sendChat(
+            message: "Watch alert from glasses: \(text)")
+    }
+
+    // Endpoint helpers (stable proxy URL + bearer token from panel).
+    private func endpointRequest(path: String, method: String,
+                                 body: Data?, contentType: String?,
+                                 extraHeaders: [String: String] = [:]) async -> Data? {
+        guard let token = GadgetStore.endpointToken,
+              let url = URL(string: GadgetStore.endpointUrl + path) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 45)
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let contentType { req.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        req.httpBody = body
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else { return nil }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    private func endpointPost(path: String, body: Data, contentType: String,
+                              extraHeaders: [String: String] = [:]) async -> [String: Any]? {
+        guard let data = await endpointRequest(
+            path: path, method: "POST", body: body,
+            contentType: contentType, extraHeaders: extraHeaders)
+        else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// Management phrases ("watch for X", "where are my keys") go through
+    /// the endpoint's deterministic command handling.
+    func endpointChat(_ text: String) async -> String? {
+        let payload: [String: Any] = [
+            "model": "ember",
+            "messages": [["role": "user", "content": text]],
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload),
+              let obj = await endpointPost(
+                path: "/v1/chat/completions", body: body,
+                contentType: "application/json"),
+              let choices = obj["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let content = message["content"] as? String
+        else { return nil }
+        return content
+    }
+
+    func endpointState() async -> [String: Any]? {
+        guard let data = await endpointRequest(
+            path: "/watch/state", method: "GET", body: nil, contentType: nil)
+        else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 }

@@ -60,6 +60,22 @@ enum GadgetStore {
     static var deviceId: String { "hatch-link:" + mac }
     static let firmwareVersion = "0.2.0-ember"
 
+    // Ember endpoint (watch triggers / object memory checks). URL is
+    // the stable proxy; token is the same bearer key as the remote
+    // model server, pasted once in the panel, Keychain only.
+    static var endpointUrl: String {
+        get {
+            UserDefaults.standard.string(forKey: "museGadgetEndpointUrl")
+                ?? "https://ember-glasses-proxy.vercel.app"
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "museGadgetEndpointUrl") }
+    }
+
+    static var endpointToken: String? {
+        get { Self.get("endpoint_token") }
+        set { Self.set("endpoint_token", newValue) }
+    }
+
     static var sdkToken: String? {
         get { Self.get("sdk_token") }
         set { Self.set("sdk_token", newValue) }

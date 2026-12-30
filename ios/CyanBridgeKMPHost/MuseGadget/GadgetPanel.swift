@@ -6,9 +6,12 @@ import SwiftUI
 struct MuseGadgetOverlay: View {
     @ObservedObject var pairing = PairingPeripheral.shared
     @ObservedObject var session = LinkSession.shared
+    @ObservedObject var watch = WatchEngine.shared
     @State private var expanded = false
     @State private var sdkTokenField = ""
     @State private var chatField = ""
+    @State private var watchField = ""
+    @State private var endpointTokenField = ""
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -84,6 +87,53 @@ struct MuseGadgetOverlay: View {
                         }
                         .font(.caption)
                         .buttonStyle(.bordered)
+
+                        Divider()
+                        Text("Watch triggers + object memory").font(.caption.bold())
+                        Text(watch.statusLine).font(.caption)
+                        Toggle("Object memory (update last-seen on watch frames)",
+                               isOn: $watch.objectMemory)
+                            .font(.caption)
+                        HStack {
+                            TextField("Watch for… (e.g. a red car)", text: $watchField)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption)
+                            Button(watch.running ? "Stop watch" : "Start watch") {
+                                if watch.running {
+                                    watch.stop()
+                                } else {
+                                    let target = watchField
+                                    watchField = ""
+                                    Task {
+                                        let summary = await watch.start(
+                                            target: target.isEmpty ? nil : target,
+                                            interval: nil, maxMinutes: nil,
+                                            objectMemory: nil)
+                                        session.note(summary)
+                                        IosMuseGadgetRegistry.shared.glasses?.speak(text: summary)
+                                    }
+                                }
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        HStack {
+                            SecureField("Endpoint token (ember-…)", text: $endpointTokenField)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption)
+                            Button("Save") {
+                                GadgetStore.endpointToken =
+                                    endpointTokenField.trimmingCharacters(in: .whitespaces)
+                                endpointTokenField = ""
+                                session.note("endpoint token saved to Keychain")
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        Text(GadgetStore.endpointToken == nil
+                             ? "Endpoint token not saved yet (same key as remote model server)"
+                             : "Endpoint token saved")
+                            .font(.caption)
 
                         ForEach(Array((pairing.log + session.log).suffix(14).enumerated()), id: \.offset) { _, line in
                             Text(line).font(.caption2.monospaced()).lineLimit(2)
