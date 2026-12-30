@@ -13,6 +13,9 @@ interface IosMuseGadgetGlasses {
     /** Capture the sharpest still available (reading/screens); may take tens of seconds over BLE. */
     fun capturePhotoSharp(done: (NSData?) -> Unit)
 
+    /** Full-res saved photo downloaded over the glasses hotspot; null when unavailable/failed. */
+    fun capturePhotoFullRes(done: (NSData?) -> Unit)
+
     /** Speak text through the existing TTS path. */
     fun speak(text: String)
 

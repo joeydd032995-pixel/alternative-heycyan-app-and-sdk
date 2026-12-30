@@ -172,6 +172,13 @@ internal class IosAppController {
                 }
             }
 
+            override fun capturePhotoFullRes(done: (platform.Foundation.NSData?) -> Unit) {
+                scope.launch {
+                    val jpeg = runCatching { selectedDevice.captureFullResPhoto() }.getOrNull()
+                    done(jpeg?.toNSData())
+                }
+            }
+
             override fun speak(text: String) = speakAloud(text)
 
             override fun status(): String {

@@ -253,8 +253,22 @@ internal class IosEyevueGlasses(
     /** Gemini Live's stills belong to Live, so one try each: Live asks again by itself. */
     override suspend fun captureLiveStill(): ByteArray? = takePhoto(attempts = 1)?.jpeg
 
-    /** Eyevue's AI photo already requests the high-quality param; sharp = retry for a whole frame. */
+    /** Eyevue's AI photo already requests the high-quality param; sharp = retry for a whole frame.
+     *  That AI still is natively 320x180 on YO1PLUS (verified Dec 30) — full res needs the
+     *  saved-photo + hotspot route below. */
     override suspend fun captureSharpStill(): ByteArray? = takePhoto(attempts = 2)?.jpeg
+
+    /**
+     * Full-res: manual shutter saves the original on the glasses, then the newest photo file is
+     * downloaded over their hotspot (newest only, nothing cleared). Null on any failure.
+     */
+    override suspend fun captureFullResPhoto(): ByteArray? {
+        if (wifi.inUse || !session.state.value.isConnected) return null
+        if (!session.takeSavedPhoto()) return null
+        // Let the glasses finish writing the file before the hotspot list is read.
+        kotlinx.coroutines.delay(SAVED_PHOTO_SETTLE_MS)
+        return sync.fetchNewestPhotoBytes()
+    }
 
     private suspend fun captureQuestionPhoto(): ByteArray? = takePhoto()?.jpeg
 
@@ -308,5 +322,6 @@ internal class IosEyevueGlasses(
 
     private companion object {
         const val STANDARD_VERSION_TIMEOUT_MS = 5_000L
+        const val SAVED_PHOTO_SETTLE_MS = 2_500L
     }
 }

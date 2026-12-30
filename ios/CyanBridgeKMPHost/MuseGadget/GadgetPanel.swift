@@ -173,13 +173,13 @@ struct MuseGadgetOverlay: View {
         }
         let jpeg: Data? = await withCheckedContinuation { continuation in
             var resumed = false
-            glasses.capturePhotoSharp { data in
+            glasses.capturePhotoFullRes { data in
                 if !resumed {
                     resumed = true
                     continuation.resume(returning: data as Data?)
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 75) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
                 if !resumed {
                     resumed = true
                     continuation.resume(returning: nil)

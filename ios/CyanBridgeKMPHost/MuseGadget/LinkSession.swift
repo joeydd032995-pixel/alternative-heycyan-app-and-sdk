@@ -451,10 +451,10 @@ final class LinkSession: NSObject, ObservableObject {
     private func registerMessage(id: String) -> [String: Any] {
         let commands: [String: Any] = [
             "glasses.photo": [
-                "description": "Capture a still from the YO1PLUS glasses camera and deliver it into the main chat as a viewable image message (the invoke result itself is not rendered as an image). Returns payload {delivered_to_chat, message_id, bytes}; if chat delivery fails, falls back to {format:\"jpeg-base64\", data_base64}. Sharp capture; may take up to ~60s over BLE. Timeout 75s.",
+                "description": "Capture a full-resolution photo from the YO1PLUS glasses camera (saved-photo shutter + download of the original file over the glasses Wi-Fi hotspot; may surface iOS join prompt, tens of seconds) and deliver it into the main chat as a viewable image message. Falls back to the sharp BLE still (320x180 on Eyevue) if full-res fails; payload source says which. Returns {delivered_to_chat, message_id, bytes, dimensions, source}; base64 fallback if chat delivery fails. Timeout 240s.",
                 "required": [String: Any](),
                 "optional": [String: Any](),
-                "timeout_ms": 35000,
+                "timeout_ms": 240000,
             ],
             "glasses.speak": [
                 "description": "Speak text aloud through the glasses/phone TTS. Param text (string, required). Returns {spoken:true}.",
@@ -663,7 +663,7 @@ final class LinkSession: NSObject, ObservableObject {
             sendResult(id: id, ok: true, payload: [
                 "format": "markdown",
                 "guide": "# YO1PLUS glasses (CyanBridge fork)\n\nJoey's smart glasses bridged through an iPhone. "
-                    + "glasses.photo captures a still and posts it into the main chat as a viewable image message; read it there, the invoke result carries only delivery metadata (base64 fallback only if delivery fails). "
+                    + "glasses.photo captures a full-resolution photo (saved shutter + hotspot download of the original; may take tens of seconds and surface an iOS Wi-Fi join prompt Joey must approve) and posts it into the main chat as a viewable image message; read it there, payload source/dimensions say if it fell back to the 320x180 BLE still. "
                     + "glasses.speak speaks text aloud. glasses.status reports connection/battery. "
                     + "Session persists in the background (silent-audio keep-alive) while connected in the app; invokes land with the phone pocketed or locked unless iOS killed the app or Joey force-quit it. "
                     + "glasses.watch_start/stop/status run watch triggers + object memory: periodic frames checked server-side against Joey's triggers, spoken alert on match, frames discarded, auto-stop at max_minutes. Object locations live server-side; glasses.watch_status returns triggers and last-seen objects.",
@@ -693,23 +693,32 @@ final class LinkSession: NSObject, ObservableObject {
                     self.sendResult(id: id, ok: false, error: "glasses bridge unavailable")
                     return
                 }
-                let jpeg: Data? = await withCheckedContinuation { continuation in
-                    var resumed = false
-                    // Sharpest still (Detailed/Clearer thumbnail or QCSDK AI
-                    // photo on HeyCyan; high-quality AI photo on Eyevue).
-                    // BLE transfer can take tens of seconds at full size.
-                    glasses.capturePhotoSharp { data in
-                        if !resumed {
-                            resumed = true
-                            continuation.resume(returning: data as Data?)
+                // Full-res first: saved-photo shutter + original file over the
+                // glasses hotspot. Eyevue's AI still is natively 320x180, so
+                // this is the only readable route. Sharp BLE still is fallback.
+                func capture(_ fullRes: Bool, timeout: Double) async -> Data? {
+                    await withCheckedContinuation { continuation in
+                        var resumed = false
+                        let done: (Data?) -> Void = { data in
+                            if !resumed {
+                                resumed = true
+                                continuation.resume(returning: data)
+                            }
                         }
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 75) {
-                        if !resumed {
-                            resumed = true
-                            continuation.resume(returning: nil)
+                        if fullRes {
+                            glasses.capturePhotoFullRes { done($0 as Data?) }
+                        } else {
+                            glasses.capturePhotoSharp { done($0 as Data?) }
                         }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { done(nil) }
                     }
+                }
+                var source = "full-res-wifi"
+                var jpeg = await capture(true, timeout: 180)
+                if jpeg == nil {
+                    source = "sharp-ble-fallback"
+                    self.note("full-res photo failed; sharp BLE fallback")
+                    jpeg = await capture(false, timeout: 75)
                 }
                 guard let jpeg else {
                     self.sendResult(id: id, ok: false, error: "photo capture failed or timed out")
@@ -726,13 +735,14 @@ final class LinkSession: NSObject, ObservableObject {
                 // it lands in the main chat as an image message. Keep the
                 // base64 payload only as a fallback if delivery fails.
                 if let messageId = await self.sendChat(
-                    message: "Glasses photo (captured via glasses.photo, \(dims)).",
+                    message: "Glasses photo (captured via glasses.photo, \(dims), \(source)).",
                     imageJpeg: fitted) {
                     self.sendResult(id: id, ok: true, payload: [
                         "delivered_to_chat": true,
                         "message_id": messageId,
                         "bytes": fitted.count,
                         "dimensions": dims,
+                        "source": source,
                     ])
                 } else {
                     self.sendResult(id: id, ok: true, payload: [
@@ -821,17 +831,19 @@ final class LinkSession: NSObject, ObservableObject {
     static func fitJpeg(_ data: Data, maxBytes: Int) -> Data {
         if data.count <= maxBytes { return data }
         guard let image = UIImage(data: data) else { return data }
-        var quality: CGFloat = 0.9
-        var scale: CGFloat = 1.0
-        while quality > 0.2 {
-            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let renderer = UIGraphicsImageRenderer(size: size)
-            let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-            if let jpeg = resized.jpegData(compressionQuality: quality), jpeg.count <= maxBytes {
-                return jpeg
+        // Full-res originals: spend quality before pixels, so dimensions
+        // (and readable text) survive the byte cap as long as possible.
+        for scale: CGFloat in [1.0, 0.85, 0.7, 0.55, 0.4] {
+            var quality: CGFloat = 0.9
+            while quality > 0.25 {
+                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                let renderer = UIGraphicsImageRenderer(size: size)
+                let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+                if let jpeg = resized.jpegData(compressionQuality: quality), jpeg.count <= maxBytes {
+                    return jpeg
+                }
+                quality -= 0.15
             }
-            quality -= 0.15
-            scale *= 0.75
         }
         return image.jpegData(compressionQuality: 0.2) ?? data
     }

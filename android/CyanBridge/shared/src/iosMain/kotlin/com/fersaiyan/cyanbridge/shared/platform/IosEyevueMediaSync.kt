@@ -63,6 +63,72 @@ internal class IosEyevueMediaSync(
         }
     }
 
+    /**
+     * Downloads only the newest photo on the glasses over their hotspot and returns its bytes
+     * (full-resolution original). Unlike [start] this copies nothing else, saves nothing to the
+     * gallery, and ends the transfer WITHOUT clearing glasses storage. Null on any failure.
+     */
+    suspend fun fetchNewestPhotoBytes(): ByteArray? {
+        if (job?.isCompleted == false) return null
+        if (!session.state.value.isConnected) return null
+        val lease = GlassesSessionCoordinator.tryAcquireLease(GlassesSession.MEDIA_SYNC) ?: return null
+        val hotspot = wifi.claim(live = false)
+        if (hotspot == null) {
+            GlassesSessionCoordinator.release(lease)
+            return null
+        }
+        val application = UIApplication.sharedApplication
+        val keptAwake = application.idleTimerDisabled
+        application.idleTimerDisabled = true
+        val background = IosBackgroundExecution.begin("EyeVue full-res photo")
+        try {
+            detail("Full-res photo: joining glasses Wi-Fi…")
+            val link = hotspot.open(wifi.profile()) { _, _ -> }
+            val profile = link.profile
+            var manifest: com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueManifest? = null
+            repeat(3) { attempt ->
+                if (manifest == null) {
+                    if (attempt > 0) delay(1_500L)
+                    val body = wifi.get(profile.manifestUrl)
+                    if (body != null) manifest = runCatching { profile.parseManifest(body) }.getOrNull()
+                }
+            }
+            val newest = manifest?.items
+                ?.filter { it.type == com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueMediaType.PHOTO }
+                ?.maxWithOrNull(compareBy({ it.captureStamp() ?: "" }, { it.timecode }, { it.sizeBytes }))
+                ?: return null
+            detail("Full-res photo: downloading ${newest.fileName}…")
+            val response = PlatformHttpClient().get(profile.mediaUrl(newest))
+            val bytes = response.bodyBytes
+            if (!response.isSuccessful || bytes == null || bytes.isEmpty()) return null
+            if (!profile.isTSeries && newest.sizeBytes > 0L && bytes.size.toLong() != newest.sizeBytes) {
+                PlatformLogger.w(TAG, "Full-res photo incomplete: ${bytes.size} of ${newest.sizeBytes} bytes")
+                return null
+            }
+            PlatformLogger.i(TAG, "Full-res photo ${newest.fileName}: ${bytes.size} bytes")
+            finished("Full-res photo downloaded (${bytes.size / 1024} KB).", 1f)
+            dismissJob?.cancel()
+            dismissJob = scope.launch {
+                delay(RESULT_VISIBLE_MS)
+                host.updateDashboard { state -> if (state.transfer.isFinished) state.copy(transfer = GlassesTransferUiState()) else state }
+            }
+            return bytes
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            PlatformLogger.w(TAG, "Full-res photo fetch failed", error)
+            return null
+        } finally {
+            withContext(NonCancellable) {
+                // No-clear finish packet: the glasses keep every file, including this photo.
+                wifi.release(hotspot, EyevueProtocol.buildFinishTransferPacket())
+                GlassesSessionCoordinator.release(lease)
+                application.idleTimerDisabled = keptAwake
+                IosBackgroundExecution.end(background, "full-res photo ended")
+            }
+        }
+    }
+
     private fun detail(text: String, progress: Float? = null) = host.updateDashboard {
         it.copy(transfer = it.transfer.copy(isVisible = true, detail = text, progress = progress))
     }

@@ -80,6 +80,14 @@ interface GlassesDevice {
      */
     suspend fun captureSharpStill(): ByteArray? = captureLiveStill()
 
+    /**
+     * Full-resolution photo: trigger the glasses' own shutter (saved on-glasses), then download
+     * that original file over the glasses' Wi-Fi hotspot. Slow (hotspot join + transfer, tens of
+     * seconds) and may surface iOS's join prompt. Null when the family has no such path or it
+     * failed; callers fall back to [captureSharpStill]. Never deletes anything on the glasses.
+     */
+    suspend fun captureFullResPhoto(): ByteArray? = null
+
     fun connect() = connection.reconnect()
 
     fun disconnect() = connection.disconnect()
